@@ -138,13 +138,13 @@ struct ProofV2Tests {
                     expected: expected, maxAge: .unlimited, now: Self.issuedAt + 60)
             }
         }
-        #expect(run { $0.accountId = "other" } == .proofBindingMismatch("account"))
-        #expect(run { $0.machineId = "other" } == .proofBindingMismatch("machine"))
-        #expect(run { $0.fingerprint = "other" } == .fingerprintMismatch)
+        #expect(run { $0.accountId = "other" } == .proofMismatch("account"))
+        #expect(run { $0.machineId = "other" } == .proofMismatch("machine"))
+        #expect(run { $0.fingerprint = "other" } == .proofMismatch("fingerprint"))
         #expect(run { $0.licenseId = "other" } == .licenseMismatch(
             expected: "other", actual: vectors.expected.licenseId))
         #expect(run { $0.dataset = .object(["nonce": .string("replayed")]) }
-            == .proofBindingMismatch("dataset"))
+            == .proofMismatch("dataset"))
     }
 
     @Test("the v1x0 prefix is not a v2 proof")

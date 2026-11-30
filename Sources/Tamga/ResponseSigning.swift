@@ -32,15 +32,23 @@ public struct ResponseSigning: Sendable {
 }
 
 /// What the verifier needs to know about the request a reply answers.
+///
+/// Everything here comes from the request this SDK built, never from the reply:
+/// the method, the path actually requested, the nonce, and the exact body bytes
+/// that went on the wire.
 struct SignedRequestInfo: Sendable {
     let method: String
     /// The path actually requested, cut at the first `/v1/`.
     let path: String
     let nonce: String
+    /// The request body exactly as sent, or `nil` when the request had none (or an
+    /// empty one). It decides which of the two reply forms is acceptable.
+    let body: Data?
 
-    init(method: String, url: URL?, nonce: String) {
+    init(method: String, url: URL?, nonce: String, body: Data?) {
         self.method = method.uppercased()
         self.nonce = nonce
+        self.body = (body?.isEmpty ?? true) ? nil : body
         let full = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
             .percentEncodedPath ?? ""
         // A deployment behind a proxy that prefixes a path still matches.
@@ -65,8 +73,16 @@ enum ResponseSignatureVerifier {
         return Base64URL.encode(Data(bytes))
     }
 
-    private static let signatureInputPattern = try? NSRegularExpression(
+    /// The two accepted `Signature-Input` forms. Exactly one is tried, chosen by
+    /// whether this SDK sent a request body: the other form is a downgrade or a
+    /// mismatch, not an alternative.
+    private static let fourComponentPattern = try? NSRegularExpression(
         pattern: "^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req\\);"
+            + "created=(\\d{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ed25519\";"
+            + "nonce=\"([A-Za-z0-9_-]{16,64})\"\\z")
+    private static let fiveComponentPattern = try? NSRegularExpression(
+        pattern: "^sig1=\\(\"@status\" \"content-digest\" \"@method\";req \"@path\";req "
+            + "\"content-digest\";req\\);"
             + "created=(\\d{1,12});keyid=\"([0-9a-f]{16})\";alg=\"ed25519\";"
             + "nonce=\"([A-Za-z0-9_-]{16,64})\"\\z")
     private static let signaturePattern = try? NSRegularExpression(
@@ -92,30 +108,50 @@ enum ResponseSignatureVerifier {
             throw invalid("a signature header is missing")
         }
 
-        guard let parts = parse(signatureInput: input) else { throw invalid("Signature-Input is not canonical") }
-        guard parts.nonce == request.nonce else { throw invalid("nonce does not match the request") }
+        // 1. the form, chosen by what this SDK sent
+        guard let parts = parse(signatureInput: input, hasRequestBody: request.body != nil) else {
+            throw invalid("Signature-Input is not the canonical form for this request (form)")
+        }
+        // 2. the nonce
+        guard parts.nonce == request.nonce else { throw invalid("nonce does not match the request (nonce)") }
 
-        let expectedDigest = "sha-256=:" + Data(SHA256.hash(data: body)).base64EncodedString() + ":"
-        guard ConstantTime.equals(digest, expectedDigest) else { throw invalid("Content-Digest mismatch") }
+        // 3. the response digest
+        let expectedDigest = digestValue(of: body)
+        guard ConstantTime.equals(digest, expectedDigest) else {
+            throw invalid("Content-Digest mismatch (content_digest)")
+        }
 
-        let base = [
+        // 4. the base, from this SDK's own request data -- never from the reply
+        var lines = [
             "\"@status\": \(response.statusCode)",
             "\"content-digest\": \(digest)",
             "\"@method\";req: \(request.method)",
-            "\"@path\";req: \(request.path)",
-            "\"@signature-params\": \(input.dropFirst("sig1=".count))"
-        ].joined(separator: "\n")
+            "\"@path\";req: \(request.path)"
+        ]
+        if let sent = request.body {
+            lines.append("\"content-digest\";req: \(digestValue(of: sent))")
+        }
+        lines.append("\"@signature-params\": \(input.dropFirst("sig1=".count))")
 
+        // 5. the signature
         guard let signatureBytes = decode(signature: signature) else {
-            throw invalid("Signature is not a 64-byte Ed25519 signature")
+            throw invalid("Signature is not a 64-byte Ed25519 signature (signature)")
         }
-        guard verified(Data(base.utf8), signature: signatureBytes, keyId: parts.keyId, keys: signing.keySet) else {
-            throw invalid("signature does not verify")
+        guard verified(Data(lines.joined(separator: "\n").utf8), signature: signatureBytes,
+                       keyId: parts.keyId, keys: signing.keySet) else {
+            throw invalid("signature does not verify (signature)")
         }
-        guard let timestamp = responseTimestamp(body),
+
+        // 6. the skew: `meta.ts`, or the top-level `ts` of the flat quick-validate reply
+        guard let timestamp = responseTimestamp(body, flat: request.body == nil),
               abs(Double(parts.created) - timestamp) <= allowedClockDistanceSeconds else {
-            throw invalid("created is not within 60 s of the signed meta.ts")
+            throw invalid("created is not within 60 s of the signed ts (skew)")
         }
+    }
+
+    /// `sha-256=:<std-base64(SHA-256(bytes))>:`
+    private static func digestValue(of bytes: Data) -> String {
+        "sha-256=:" + Data(SHA256.hash(data: bytes)).base64EncodedString() + ":"
     }
 
     private static func invalid(_ reason: String) -> TamgaError {
@@ -128,8 +164,8 @@ enum ResponseSignatureVerifier {
         let nonce: String
     }
 
-    private static func parse(signatureInput: String) -> InputParts? {
-        guard let pattern = signatureInputPattern,
+    private static func parse(signatureInput: String, hasRequestBody: Bool) -> InputParts? {
+        guard let pattern = hasRequestBody ? fiveComponentPattern : fourComponentPattern,
               let match = pattern.firstMatch(
                   in: signatureInput, range: NSRange(signatureInput.startIndex..., in: signatureInput)),
               let created = capture(1, of: match, in: signatureInput).flatMap({ Int64($0) }),
@@ -164,12 +200,12 @@ enum ResponseSignatureVerifier {
         }
     }
 
-    /// `meta.ts` of an enveloped reply, or the top-level `ts` of the flat
-    /// quick-validate body.
-    private static func responseTimestamp(_ body: Data) -> Double? {
+    /// `meta.ts` of an enveloped reply (validate-key, validate), or the top-level
+    /// `ts` of the flat quick-validate reply.
+    private static func responseTimestamp(_ body: Data, flat: Bool) -> Double? {
         guard let root = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return nil }
-        let meta = root["meta"] as? [String: Any]
-        guard let text = (meta?["ts"] ?? root["ts"]) as? String else { return nil }
+        let source = flat ? root : root["meta"] as? [String: Any]
+        guard let text = source?["ts"] as? String else { return nil }
         return TamgaDates.parse(text)?.timeIntervalSince1970
     }
 }

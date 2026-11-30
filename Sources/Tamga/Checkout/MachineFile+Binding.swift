@@ -22,15 +22,28 @@ extension MachineFile {
         try OfflineChecks.checkTimes(
             claims: claims, now: options.resolvedNow, requireExpiry: options.requireExpiry)
 
+        // TODO-MACH-IDS (contract B1, deferred by the owner on 2026-12-01): the ids
+        // are required only when an expectation names them, and by the pair
+        // helper. A stand-alone verify without expectations tolerates their
+        // absence because every server-issued `.machine` fixture in this repo
+        // lacks them. Once those fixtures are regenerated with `license_id` and
+        // `policy_id`, require both here unconditionally.
         let machine = Machine.fromResource(resource)
-        if let expected = options.expectedLicenseId, machine.licenseId != expected {
-            throw TamgaCheckoutError.licenseMismatch(expected: expected, actual: machine.licenseId)
-        }
-        if let accepted = options.expectedPolicyIds {
-            guard let policy = machine.policyId, accepted.contains(policy) else {
-                throw TamgaCheckoutError.policyMismatch(
-                    expected: accepted.sorted(), actual: machine.policyId)
+        if let expected = options.expectedLicenseId {
+            guard let actual = machine.licenseId else { throw Self.missingId("license_id") }
+            guard actual == expected else {
+                throw TamgaCheckoutError.licenseMismatch(expected: expected, actual: actual)
             }
         }
+        if let accepted = options.expectedPolicyIds {
+            guard let policy = machine.policyId else { throw Self.missingId("policy_id") }
+            guard accepted.contains(policy) else {
+                throw TamgaCheckoutError.policyMismatch(expected: accepted.sorted(), actual: policy)
+            }
+        }
+    }
+
+    private static func missingId(_ name: String) -> TamgaCheckoutError {
+        .offlineFileFormat("Machine file payload is missing the signed '\(name)'.")
     }
 }

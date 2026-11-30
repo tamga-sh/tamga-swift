@@ -247,11 +247,14 @@ public struct LicenseFile: Sendable {
             throw TamgaCheckoutError.licenseKeyMismatch
         }
 
+        let license = License.fromResource(payload.data)
+        // Step 6, before any time or state check: an expired or suspended file of
+        // ANOTHER product must say so, and must never reach a grace-period
+        // handler that keeps reading its signed limits.
+        try OfflineChecks.checkBinding(license, options: options)
         try OfflineChecks.checkTimes(claims: claims, now: now,
                                      requireExpiry: options.requireExpiry)
-
-        let license = License.fromResource(payload.data)
-        try OfflineChecks.checkLicense(license, claims: claims, now: now, options: options)
+        try OfflineChecks.checkState(license, claims: claims, now: now, options: options)
         return VerifiedLicense(license: license, claims: claims, rawPayload: jsonBytes)
     }
 

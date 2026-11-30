@@ -99,8 +99,7 @@ extension MachineProof {
     /// 2. the Ed25519 signature over the ASCII bytes of the middle segment, with
     ///    any key of `signingKeys` -- **before** anything is decoded;
     /// 3. decode, and `v == 2`;
-    /// 4. account, machine and fingerprint equal `expected`'s
-    ///    (`.proofBindingMismatch`, `.fingerprintMismatch`);
+    /// 4. account, machine and fingerprint equal `expected`'s (`.proofMismatch`);
     /// 5. the licence and product, when `expected` names them
     ///    (`.licenseMismatch`, `.productMismatch`);
     /// 6. `license.suspended` (`.licenseSuspended`);
@@ -178,13 +177,13 @@ extension MachineProof {
         maxAge: ProofMaxAge, now: Int64
     ) throws {
         guard payload.account.id == expected.accountId else {
-            throw TamgaCheckoutError.proofBindingMismatch("account")
+            throw TamgaCheckoutError.proofMismatch("account")
         }
         guard payload.machine.id == expected.machineId else {
-            throw TamgaCheckoutError.proofBindingMismatch("machine")
+            throw TamgaCheckoutError.proofMismatch("machine")
         }
         guard ConstantTime.equals(payload.machine.fingerprint, expected.fingerprint) else {
-            throw TamgaCheckoutError.fingerprintMismatch
+            throw TamgaCheckoutError.proofMismatch("fingerprint")
         }
         if let licenseId = expected.licenseId, payload.license.id != licenseId {
             throw TamgaCheckoutError.licenseMismatch(expected: licenseId, actual: payload.license.id)
@@ -210,7 +209,7 @@ extension MachineProof {
             throw TamgaCheckoutError.proofTooOld(issuedAt: payload.iat)
         }
         if let dataset = expected.dataset, dataset != payload.dataset {
-            throw TamgaCheckoutError.proofBindingMismatch("dataset")
+            throw TamgaCheckoutError.proofMismatch("dataset")
         }
     }
 }

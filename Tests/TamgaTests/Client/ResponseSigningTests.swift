@@ -3,151 +3,244 @@ import Testing
 
 @testable import Tamga
 
-@Suite("Signed validation responses (shared vectors)")
+/// The A5 contract against the shared version-2 vectors: 11 cases, the SDK sends
+/// each case's `request.body` verbatim and verifies the reply against it.
+@Suite("Signed validation responses (shared vectors, version 2)")
 struct ResponseSigningTests {
     private func vectors() throws -> ResponseSignatureVectors {
         try VectorFixture.decode(ResponseSignatureVectors.self, "response-signature")
     }
 
-    struct Outcome {
-        let result: ValidationResult?
+    private func transport(
+        _ testCase: SignatureVectorCase, performer: MockPerformer, keys: [String], require: Bool = true
+    ) -> Transport {
+        let nonce = testCase.nonce
+        return Transport(
+            performer: performer, host: "https://api.example.test", accountId: testCase.accountId,
+            apiVersion: "1.8", otp: nil, userAgent: "test", auth: .licenseKey("lic-abc"), maxRetries: 0,
+            responseSigning: ResponseSigning(keySet: keys.map { .ed25519(publicKey: $0) }, require: require),
+            nonceGenerator: { nonce })
+    }
+
+    struct Sent {
+        let data: Data?
         let error: TamgaError?
         let performer: MockPerformer
     }
 
-    /// Runs one vector case through a real `TamgaClient` and the mock transport.
-    private func run(
-        _ testCase: ResponseSignatureVectors.Case, vectors: ResponseSignatureVectors,
-        keys: [String]? = nil, require: Bool = true
-    ) async throws -> Outcome {
-        let segments = testCase.request.path.split(separator: "/").map(String.init)
+    /// Sends the case through the real transport and returns the verdict.
+    private func send(
+        _ testCase: SignatureVectorCase, keys: [String], require: Bool = true
+    ) async throws -> Sent {
         let performer = MockPerformer()
         await performer.enqueue(
             status: testCase.response.status, body: testCase.response.body,
             headers: testCase.response.headers)
-        let nonce = testCase.nonce
-        let client = TamgaClient.mocked(
-            performer, accountId: segments[2], productId: vectors.expectedProductId,
-            responseSigning: ResponseSigning(
-                keySet: (keys ?? [vectors.publicKeyB64]).map { .ed25519(publicKey: $0) },
-                require: require),
-            nonce: { nonce })
+        let transport = transport(testCase, performer: performer, keys: keys, require: require)
         do {
-            let result = segments.last == "validate-key"
-                ? try await client.validateByKey("K")
-                : try await client.validateById(segments[4])
-            return Outcome(result: result, error: nil, performer: performer)
+            let data: Data
+            if let body = testCase.request.body {
+                data = try await transport.postJSON(
+                    testCase.routeSegments, body: nil, rawBody: Data(body.utf8), signResponse: true)
+            } else {
+                data = try await transport.getJSON(testCase.routeSegments, signResponse: true)
+            }
+            return Sent(data: data, error: nil, performer: performer)
         } catch let error as TamgaError {
-            return Outcome(result: nil, error: error, performer: performer)
+            return Sent(data: nil, error: error, performer: performer)
         }
     }
 
-    @Test("the vector key's id matches the one in the signature inputs")
-    func keyId() throws {
+    @Test("the file is the version-2 vector set with 11 cases, and the key id matches")
+    func fileShape() throws {
         let vectors = try vectors()
+        #expect(vectors.version == 2)
+        #expect(vectors.cases.count == 11)
         #expect(TamgaSigningKey.ed25519(publicKey: vectors.publicKeyB64).kid == vectors.kid)
     }
 
-    @Test("valid: the reply verifies and is returned, after the request carried the accept header")
-    func valid() async throws {
+    @Test("all 11 vector cases produce exactly the stated outcome and failed step")
+    func everyVectorCase() async throws {
         let vectors = try vectors()
-        let testCase = try #require(vectors.cases.first { $0.name == "valid" })
-        let outcome = try await run(testCase, vectors: vectors)
-
-        #expect(outcome.error == nil)
-        #expect(outcome.result?.meta.code == .valid)
-        let request = try #require(await outcome.performer.request(at: 0))
-        #expect(request.value(forHTTPHeaderField: "Tamga-Accept-Signature")
-            == testCase.request.tamgaAcceptSignature)
-        #expect(request.url?.path == testCase.request.path)
-    }
-
-    @Test("every tampered, replayed or skewed vector throws RESPONSE_SIGNATURE_INVALID",
-          arguments: [
-              "tampered_body_valid_flipped", "replayed_with_other_request_nonce",
-              "replayed_on_other_path", "created_far_from_meta_ts"
-          ])
-    func negatives(name: String) async throws {
-        let vectors = try vectors()
-        let testCase = try #require(vectors.cases.first { $0.name == name })
-        let outcome = try await run(testCase, vectors: vectors)
-
-        guard case .responseSignatureInvalid? = outcome.error else {
-            Issue.record("\(name): expected responseSignatureInvalid, got \(String(describing: outcome.error))")
-            return
+        var checked = 0
+        for testCase in vectors.cases {
+            let outcome = try await send(testCase, keys: [vectors.publicKeyB64])
+            checked += 1
+            if testCase.outcome.verification == "OK" {
+                #expect(outcome.error == nil, "\(testCase.name): \(String(describing: outcome.error))")
+                #expect(outcome.data != nil, "\(testCase.name)")
+                try await assertScope(testCase, data: outcome.data, vectors: vectors)
+            } else {
+                guard case .responseSignatureInvalid(let reason)? = outcome.error else {
+                    let got = String(describing: outcome.error)
+                    Issue.record("\(testCase.name): expected RESPONSE_SIGNATURE_INVALID, got \(got)")
+                    continue
+                }
+                let step = try #require(testCase.outcome.failedStep)
+                #expect(reason.contains("(\(step))"), "\(testCase.name): failed at \(reason), expected step \(step)")
+                #expect(outcome.data == nil, "\(testCase.name): a failing reply is never returned")
+            }
+            // The SDK sent the case's accept header, path and body verbatim.
+            let request = try #require(await outcome.performer.request(at: 0))
+            #expect(request.value(forHTTPHeaderField: "Tamga-Accept-Signature")
+                == testCase.request.headers["Tamga-Accept-Signature"], "\(testCase.name)")
+            #expect(request.url?.path == testCase.request.path, "\(testCase.name)")
+            #expect(request.httpMethod == testCase.request.method, "\(testCase.name)")
+            #expect(request.httpBody.flatMap { String(data: $0, encoding: .utf8) } == testCase.request.body,
+                    "\(testCase.name)")
         }
-        #expect(outcome.result == nil)
+        #expect(checked == 11)
     }
 
-    @Test("valid_but_other_product: the signature verifies and the client reports PRODUCT_SCOPE_MISMATCH")
-    func validButOtherProduct() async throws {
-        let vectors = try vectors()
-        let testCase = try #require(vectors.cases.first { $0.name == "valid_but_other_product" })
-        let outcome = try await run(testCase, vectors: vectors)
+    private func assertScope(
+        _ testCase: SignatureVectorCase, data: Data?, vectors: ResponseSignatureVectors
+    ) async throws {
+        guard testCase.request.body != nil, let data else { return }
+        let result = TamgaClient.assertScope(
+            try TamgaClient.decodeValidation(data), Scope(product: vectors.expectedProductId))
+        if let expected = testCase.outcome.clientScopeAssertion {
+            #expect(!result.isValid && result.meta.code.wireValue == expected, "\(testCase.name)")
+        } else {
+            #expect(result.isValid, "\(testCase.name)")
+        }
+    }
 
-        #expect(outcome.error == nil)
-        #expect(outcome.result?.isValid == false)
-        #expect(outcome.result?.meta.code == .productScopeMismatch)
+    @Test("a downgrade to the 4-component form, and an unexpected 5-component form, fail at the form step")
+    func formIsChosenByWhatWasSent() async throws {
+        let vectors = try vectors()
+        for name in ["downgrade_4_component_reply_to_request_with_body",
+                     "five_component_reply_to_request_without_body"] {
+            let testCase = try #require(vectors.cases.first { $0.name == name })
+            guard case .responseSignatureInvalid(let reason)? = try await send(
+                testCase, keys: [vectors.publicKeyB64]).error else {
+                Issue.record("\(name) must fail")
+                continue
+            }
+            #expect(reason.contains("(form)"), "\(name)")
+        }
+    }
+
+    @Test("the client produces the vectors' request bodies, byte for byte")
+    func clientBodiesMatchTheVectors() async throws {
+        let vectors = try vectors()
+        let scope = Scope(product: vectors.expectedProductId, fingerprint: String(repeating: "f", count: 64))
+        let byKeyCase = try #require(vectors.cases.first { $0.name == "valid_validate_key_with_body" })
+        let byIdCase = try #require(vectors.cases.first { $0.name == "valid_validate_by_id_with_body" })
+
+        for testCase in [byKeyCase, byIdCase] {
+            let performer = MockPerformer()
+            await performer.enqueue(
+                status: 200, body: testCase.response.body, headers: testCase.response.headers)
+            let nonce = testCase.nonce
+            let client = TamgaClient.mocked(
+                performer, accountId: testCase.accountId,
+                responseSigning: ResponseSigning(
+                    keySet: [.ed25519(publicKey: vectors.publicKeyB64)], require: true),
+                nonce: { nonce })
+
+            let result: ValidationResult
+            if testCase.name == byKeyCase.name {
+                result = try await client.validateByKey("TAMGA-VECTOR-KEY-0001", scope: scope)
+            } else {
+                result = try await client.validateById(
+                    "01936f3e-0000-7000-8000-00000000b001", options: ValidateOptions(scope: scope))
+            }
+
+            #expect(result.meta.code == .valid, "\(testCase.name)")
+            #expect(await performer.requestBody(at: 0) == testCase.request.body, "\(testCase.name)")
+        }
+    }
+
+    @Test("a quick-validate reply is verified against the top-level ts, through the client")
+    func quickValidateThroughTheClient() async throws {
+        let vectors = try vectors()
+        let testCase = try #require(vectors.cases.first { $0.name == "valid_quick_validate_no_body_flat_reply" })
+        let performer = MockPerformer()
+        await performer.enqueue(status: 200, body: testCase.response.body, headers: testCase.response.headers)
+        let nonce = testCase.nonce
+        let client = TamgaClient.mocked(
+            performer, accountId: testCase.accountId,
+            responseSigning: ResponseSigning(keySet: [.ed25519(publicKey: vectors.publicKeyB64)], require: true),
+            nonce: { nonce })
+
+        let meta = try await client.quickValidate("01936f3e-0000-7000-8000-00000000b001")
+
+        #expect(meta.valid && meta.code == .valid)
+        #expect(await performer.request(at: 0)?.httpBody == nil)
     }
 
     @Test("a key set that does not hold the signing key rejects an otherwise valid reply")
     func wrongKeySet() async throws {
         let vectors = try vectors()
-        let testCase = try #require(vectors.cases.first { $0.name == "valid" })
-        let outcome = try await run(testCase, vectors: vectors, keys: [vectors.otherPublicKeyB64])
-        guard case .responseSignatureInvalid? = outcome.error else {
+        let testCase = try #require(vectors.cases.first { $0.name == "valid_validate_key_with_body" })
+        guard case .responseSignatureInvalid(let reason)? = try await send(
+            testCase, keys: [vectors.otherPublicKeyB64]).error else {
             Issue.record("expected responseSignatureInvalid")
             return
         }
+        #expect(reason.contains("(signature)"))
     }
 
-    @Test("an unsigned reply fails with RESPONSE_SIGNATURE_MISSING under require, and passes without it")
+    @Test("an unsigned 2xx reply is RESPONSE_SIGNATURE_MISSING under require, and passes without it")
     func missingSignature() async throws {
         let vectors = try vectors()
-        var testCase = try #require(vectors.cases.first { $0.name == "valid" })
-        testCase = ResponseSignatureVectors.Case(
-            name: testCase.name, request: testCase.request,
-            response: .init(status: 200, body: testCase.response.body, headers: [:]),
-            expect: testCase.expect)
+        let source = try #require(vectors.cases.first { $0.name == "valid_validate_key_with_body" })
+        let unsigned = SignatureVectorCase(
+            name: "unsigned", request: source.request,
+            response: SignatureVectorResponse(status: 200, body: source.response.body, headers: [:]),
+            outcome: source.outcome)
 
-        let strict = try await run(testCase, vectors: vectors, require: true)
-        guard case .responseSignatureMissing? = strict.error else {
+        guard case .responseSignatureMissing? = try await send(unsigned, keys: [vectors.publicKeyB64]).error else {
             Issue.record("expected responseSignatureMissing")
             return
         }
-        let lax = try await run(testCase, vectors: vectors, require: false)
-        #expect(lax.error == nil)
-        #expect(lax.result?.meta.code == .valid)
+        let lax = try await send(unsigned, keys: [vectors.publicKeyB64], require: false)
+        #expect(lax.error == nil && lax.data != nil)
+    }
+
+    @Test("require covers 2xx only: an unsigned error reply is the usual typed error")
+    func requireDoesNotCoverErrors() async throws {
+        let vectors = try vectors()
+        let source = try #require(vectors.cases.first { $0.name == "valid_validate_key_with_body" })
+        let failure = SignatureVectorCase(
+            name: "403", request: source.request,
+            response: SignatureVectorResponse(
+                status: 403, body: "{\"errors\":[{\"code\":\"FORBIDDEN\"}]}", headers: [:]),
+            outcome: source.outcome)
+        guard case .api(let error)? = try await send(failure, keys: [vectors.publicKeyB64]).error else {
+            Issue.record("expected the API error")
+            return
+        }
+        #expect(error.code == "FORBIDDEN")
+    }
+
+    @Test("an error reply that does carry signature headers is still verified")
+    func signedErrorReplyIsVerified() async throws {
+        let vectors = try vectors()
+        let source = try #require(vectors.cases.first { $0.name == "tampered_body_valid_flipped" })
+        let failure = SignatureVectorCase(
+            name: "403-signed", request: source.request,
+            response: SignatureVectorResponse(
+                status: 403, body: source.response.body, headers: source.response.headers),
+            outcome: source.outcome)
+        guard case .responseSignatureInvalid? = try await send(failure, keys: [vectors.publicKeyB64]).error else {
+            Issue.record("expected responseSignatureInvalid")
+            return
+        }
     }
 
     @Test("a reply with only some of the signature headers is invalid, not missing")
     func partialHeaders() async throws {
         let vectors = try vectors()
-        let source = try #require(vectors.cases.first { $0.name == "valid" })
+        let source = try #require(vectors.cases.first { $0.name == "valid_validate_key_with_body" })
         var headers = source.response.headers
         headers["Signature"] = nil
-        let partial = ResponseSignatureVectors.Case(
+        let partial = SignatureVectorCase(
             name: "partial", request: source.request,
-            response: .init(status: 200, body: source.response.body, headers: headers),
-            expect: "")
-        let outcome = try await run(partial, vectors: vectors, require: false)
-        guard case .responseSignatureInvalid? = outcome.error else {
-            Issue.record("expected responseSignatureInvalid")
-            return
-        }
-    }
-
-    @Test("a non-canonical Signature-Input is rejected")
-    func nonCanonicalInput() async throws {
-        let vectors = try vectors()
-        let source = try #require(vectors.cases.first { $0.name == "valid" })
-        var headers = source.response.headers
-        headers["Signature-Input"] = (headers["Signature-Input"] ?? "") + ";extra=1"
-        let altered = ResponseSignatureVectors.Case(
-            name: "altered", request: source.request,
-            response: .init(status: 200, body: source.response.body, headers: headers), expect: "")
-        let outcome = try await run(altered, vectors: vectors)
-        guard case .responseSignatureInvalid? = outcome.error else {
+            response: SignatureVectorResponse(status: 200, body: source.response.body, headers: headers),
+            outcome: source.outcome)
+        guard case .responseSignatureInvalid? = try await send(
+            partial, keys: [vectors.publicKeyB64], require: false).error else {
             Issue.record("expected responseSignatureInvalid")
             return
         }

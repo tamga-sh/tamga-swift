@@ -218,3 +218,36 @@ extension Transport: CustomStringConvertible, CustomDebugStringConvertible, Cust
     var debugDescription: String { description }
     var customMirror: Mirror { Mirror(self, children: []) }
 }
+
+// MARK: - Signed replies
+
+extension Transport {
+    /// A fresh nonce per request, set on `request`; the reply must echo it.
+    /// Retries after a 429 reuse it, which is sound: the 429 reply is never
+    /// verified or accepted, so no signed reply for this nonce exists before the
+    /// one that is. The body hashed later is `request.httpBody`: the bytes
+    /// that go on the wire, with no compression applied after.
+    func signedRequest(
+        for request: inout URLRequest, method: String, signResponse: Bool
+    ) -> (signing: ResponseSigning, info: SignedRequestInfo)? {
+        guard signResponse, let signing = responseSigning else { return nil }
+        let info = SignedRequestInfo(
+            method: method, url: request.url, nonce: nonceGenerator(), body: request.httpBody)
+        request.setValue(ResponseSignatureVerifier.acceptHeader(nonce: info.nonce),
+                         forHTTPHeaderField: "Tamga-Accept-Signature")
+        return (signing, info)
+    }
+
+    /// `require` covers 2xx replies only: the server guarantees a signature there
+    /// and nowhere else. An error reply that does carry signature headers is
+    /// still verified.
+    func verifySignature(
+        response: HTTPURLResponse, body: Data, signed: (signing: ResponseSigning, info: SignedRequestInfo)?
+    ) throws {
+        guard let signed else { return }
+        let isSuccess = (200..<300).contains(response.statusCode)
+        try ResponseSignatureVerifier.verify(
+            response: response, body: body, request: signed.info,
+            signing: isSuccess ? signed.signing : ResponseSigning(keySet: signed.signing.keySet))
+    }
+}

@@ -486,15 +486,27 @@ Contract: `../docs/plans/2026-11-30-security-hardening/` (`00-common-contract.md
   default is `enforceLicenseState: true`. Plain `.lic` ↔ licence key and plain `.machine` ↔
   fingerprint are compared in constant time, always. `iat` > now + 60 s is `fileNotYetValid`.
 - **Order of checks** (`LicenseFile.verifiedPayload`): signature, encryption requirement, decrypt,
-  shape, key compare, `exp`/`iat`, product/policy, state, entitlements. Steps 1–5 never put payload
-  content in an error.
+  shape, key compare, **product/policy**, `exp`/`iat`, state, entitlements. Steps 1–6 never expose
+  the verified licence or claims; only file-`exp`, `licenseExpired` and `licenseSuspended` carry
+  them (revised 2026-12-01: product/policy used to come after the time checks). Entitlement codes
+  match byte for byte.
 - **Online.** `validateByKey(_:scope:)` sends a top-level `scope`. `TamgaClient(productId:)` pins
   `scope.product`; `assertScope` flips a reply whose own licence contradicts the scope. Every
-  non-`VALID` activation verdict deletes the machine it created and throws `activationRejected`
-  (a failed delete is reported in `rollbackError`); `reactivateMachine` never deletes a machine
-  that predates the call.
+  non-`VALID` activation verdict except `HEARTBEAT_NOT_STARTED` deletes the machine it created and
+  throws `activationRejected(code:detail:)`; a failed delete is `activationRollbackFailed` (carries
+  both). `reactivateMachine` never deletes a machine that predates the call. `assertScope` is
+  fail-closed: an absent `product_id`/`policy_id` under a scope is a mismatch. `quickValidate` is
+  flat and cannot be scope-checked: pinned clients use `validateById`.
 - **Signed replies** (`ResponseSigning.swift`): verified once, in `Transport`, for the three
-  validation routes only. The local clock is never used (`created` vs the signed `meta.ts`).
+  validation routes only. The request body is serialised once (`OrderedJSON`, fixed member order,
+  never `Dictionary` iteration) and `request.httpBody` is both hashed and sent; a body means the
+  5-component reply with a `"content-digest";req` base line, no body means the 4-component form,
+  and the other is invalid. The request digest is recomputed, never read from the reply. The local
+  clock is never used (`created` vs the signed `meta.ts`, or the top-level `ts` when flat).
+- **Machine ids (TODO-MACH-IDS).** `licenseId`/`policyId` are required in `verifyLicenseAndMachine`
+  and whenever `expectedLicenseId`/`expectedPolicyIds` is set (absent is `.offlineFileFormat`); a
+  stand-alone verify tolerates their absence because the server-issued fixtures lack them. Tighten
+  when the fixtures are regenerated.
 - **Trust anchor.** A key set fetched at runtime is never a trust anchor for an app on a customer's
   machine; docs and `listSigningKeys()` say so. Do not re-add "refresh the key set" advice.
 - **`TamgaCheckoutError` gained cases**, which breaks a consumer's exhaustive `switch`; this is why

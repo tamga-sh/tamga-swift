@@ -227,12 +227,9 @@ public struct TamgaClient: Sendable {
     /// this a key bought for product A validates in product B.
     public func validateByKey(_ key: String, scope: Scope? = nil) async throws -> ValidationResult {
         let effective = effectiveScope(scope)
-        var body: [String: JSONValue] = ["key": .string(key)]
-        if let effective, case .object(let rendered) = effective.requestValue, !rendered.isEmpty {
-            body["scope"] = .object(rendered)
-        }
         let data = try await transport.postJSON(
-            ["licenses", "actions", "validate-key"], body: .object(body), signResponse: true)
+            ["licenses", "actions", "validate-key"], body: nil,
+            rawBody: OrderedJSON.validateKeyBody(key: key, scope: effective), signResponse: true)
         return Self.assertScope(try Self.decodeValidation(data), effective)
     }
 
@@ -248,17 +245,24 @@ public struct TamgaClient: Sendable {
         var merged = options
         merged.scope = effective
         let data = try await transport.postJSON(
-            ["licenses", licenseId, "actions", "validate"],
-            body: merged.requestBody, signResponse: true
+            ["licenses", licenseId, "actions", "validate"], body: nil,
+            rawBody: OrderedJSON.validateBody(merged), signResponse: true
         )
         return Self.assertScope(try Self.decodeValidation(data), effective)
     }
 
-    /// Validates a license by id, returning only the verdict.
+    /// Validates a license by id, returning only the verdict. **Not product-bound:
+    /// use `validateById` when you have a product pin or any scope.**
     ///
     /// This is the one endpoint whose response is **flat**: there is no `data`
-    /// envelope and no license resource, just the four validation fields at the
-    /// top level.
+    /// envelope and no license resource, just `{ts, valid, detail, code}` at the
+    /// top level. That has two consequences. It takes no `scope`, so the
+    /// `productId` pin cannot be sent; and the reply carries no `product_id` or
+    /// `policy_id`, so the client-side scope assertion cannot run on it. A
+    /// client with `productId` set, or any caller that scopes validation, must
+    /// call `validateById(_:options:)` (the scoped POST) instead. This method
+    /// does not refuse to run for such a client; it is documented, not enforced.
+    /// A signed reply (`ResponseSigning`) is checked against the top-level `ts`.
     ///
     /// **This does touch the license.** Earlier revisions of this doc claimed
     /// the opposite. The route writes `last_validated_at` on every call, with

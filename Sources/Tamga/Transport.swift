@@ -91,8 +91,8 @@ struct Transport: Sendable {
     private let origin: String?
     private let maxRetries: Int
     private let maxResponseBytes: Int
-    private let responseSigning: ResponseSigning?
-    private let nonceGenerator: @Sendable () -> String
+    let responseSigning: ResponseSigning?
+    let nonceGenerator: @Sendable () -> String
     /// Injected so retry backoff is deterministic under test. Returns the
     /// jitter to add, in milliseconds.
     private let jitterMilliseconds: @Sendable () -> UInt64
@@ -206,10 +206,15 @@ struct Transport: Sendable {
                        accept: "application/json", scope: .publicRoot)
     }
 
-    func postJSON(_ segments: [String], body: JSONValue?,
+    ///
+    /// `rawBody` is a body this SDK already serialised. The signed validation
+    /// routes use it so the bytes hashed for the signature check are exactly the
+    /// bytes sent, in an order that does not depend on dictionary iteration.
+    func postJSON(_ segments: [String], body: JSONValue?, rawBody: Data? = nil,
                   signResponse: Bool = false) async throws -> Data {
         try await send(method: "POST", segments: segments, query: [], body: body,
-                       accept: "application/vnd.api+json", signResponse: signResponse)
+                       rawBody: rawBody, accept: "application/vnd.api+json",
+                       signResponse: signResponse)
     }
 
     func patchJSON(_ segments: [String], body: JSONValue?) async throws -> Data {
@@ -229,20 +234,21 @@ struct Transport: Sendable {
     }
 
     private func send(method: String, segments: [String], query: [URLQueryItem],
-                      body: JSONValue?, accept: String,
+                      body: JSONValue?, rawBody: Data? = nil, accept: String,
                       scope: RouteScope = .account, signResponse: Bool = false) async throws -> Data {
         try await sendWithStatus(method: method, segments: segments, query: query, body: body,
-                                 accept: accept, scope: scope, signResponse: signResponse).0
+                                 rawBody: rawBody, accept: accept, scope: scope,
+                                 signResponse: signResponse).0
     }
 
     private func sendWithStatus(method: String, segments: [String], query: [URLQueryItem],
-                                body: JSONValue?, accept: String,
+                                body: JSONValue?, rawBody: Data? = nil, accept: String,
                                 scope: RouteScope = .account,
                                 signResponse: Bool = false) async throws -> (Data, Int) {
         let allSegments = scope == .account
             ? ["v1", "accounts", accountId] + segments
             : segments
-        let encodedBody: Data? = try body.map { value in
+        let encodedBody: Data? = try rawBody ?? body.map { value in
             do {
                 return try TamgaJSONCoding.encoder.encode(value)
             } catch {
@@ -255,29 +261,15 @@ struct Transport: Sendable {
         var request = try buildRequest(method: method, segments: allSegments, query: query,
                                        body: encodedBody, accept: accept,
                                        sendsCredential: scope.sendsCredential)
-        // A fresh nonce per request; the reply must echo it. Retries after a
-        // 429 reuse it, which is sound: the 429 reply is never verified or
-        // accepted, so no signed reply for this nonce exists before the one
-        // that is.
-        let signing = signResponse ? responseSigning : nil
-        let signedRequest = signing.map { _ in
-            SignedRequestInfo(method: method, url: request.url, nonce: nonceGenerator())
-        }
-        if let signedRequest {
-            request.setValue(ResponseSignatureVerifier.acceptHeader(nonce: signedRequest.nonce),
-                             forHTTPHeaderField: "Tamga-Accept-Signature")
-        }
+        let signed = signedRequest(for: &request, method: method, signResponse: signResponse)
 
         var attempt = 0
         while true {
             let (data, response) = try await perform(request)
 
             if response.statusCode != 429 || !retryable || attempt >= maxRetries {
+                try verifySignature(response: response, body: data, signed: signed)
                 try throwIfError(data: data, response: response)
-                if let signing, let signedRequest {
-                    try ResponseSignatureVerifier.verify(
-                        response: response, body: data, request: signedRequest, signing: signing)
-                }
                 return (data, response.statusCode)
             }
 

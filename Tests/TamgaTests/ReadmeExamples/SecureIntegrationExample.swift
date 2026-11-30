@@ -52,10 +52,12 @@ func activate(_ client: TamgaClient, licenseId: String, fingerprint: String) asy
         let activation = try await client.activateMachine(
             CreateMachineOptions(fingerprint: fingerprint, licenseId: licenseId))
         print("activated machine \(activation.machine.id)")
-    } catch let TamgaError.activationRejected(code, _, rollbackError) {
-        // Any verdict but VALID: the machine was deleted again (unless
-        // `rollbackError` says that failed, in which case delete it yourself).
-        print("not activated: \(code.wireValue), rollback failed: \(rollbackError != nil)")
+    } catch let TamgaError.activationRejected(code, _) {
+        // Any verdict but VALID (and HEARTBEAT_NOT_STARTED): the machine was deleted again.
+        print("not activated: \(code.wireValue)")
+    } catch let TamgaError.activationRollbackFailed(code, _, rollbackError) {
+        // Rejected, and deleting the machine failed too: it still holds a seat.
+        print("not activated: \(code.wireValue); delete it yourself: \(rollbackError)")
     }
 }
 

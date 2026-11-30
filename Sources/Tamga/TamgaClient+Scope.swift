@@ -14,12 +14,16 @@ extension TamgaClient {
     }
 
     /// Flips a verdict whose own licence contradicts the scope that was asked
-    /// for. Needs the licence's ids, so an id absent from the reply asserts
-    /// nothing.
+    /// for. **Fail-closed:** under `scope.product` (`scope.policy`) a reply whose
+    /// `product_id` (`policy_id`) is *absent* is as wrong as one that differs --
+    /// an old server that drops the scope, or a stripped reply, is exactly the
+    /// case this exists for. Applies to 2xx replies only: an error reply raises
+    /// its usual typed error before it gets here.
     static func assertScope(_ result: ValidationResult, _ scope: Scope?) -> ValidationResult {
         guard let scope else { return result }
         func differs(_ expected: String?, _ actual: String?) -> Bool {
-            guard let expected, let actual else { return false }
+            guard let expected else { return false }
+            guard let actual else { return true }
             return expected.lowercased() != actual.lowercased()
         }
         let mismatch: (ValidationCode, String)?

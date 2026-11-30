@@ -151,6 +151,65 @@ struct OfflineVerifyOptionsTests {
             == .entitlementsUnavailable)
     }
 
+    @Test("entitlement matching is exact and case-sensitive")
+    func entitlementsAreCaseSensitive() throws {
+        var spec = SignedFileBuilder.License()
+        spec.entitlements = ["pro"]
+        #expect(error(spec, options: LicenseVerifyOptions(requiredEntitlements: ["Pro"]))
+            == .entitlementsMissing(["Pro"]))
+        _ = try verify(spec, options: LicenseVerifyOptions(requiredEntitlements: ["pro"]))
+    }
+
+    // MARK: Order: product and policy before time and state
+
+    @Test("an expired, suspended or not-yet-valid file of another product is PRODUCT_MISMATCH")
+    func productBeatsTimeAndState() {
+        let pin = LicenseVerifyOptions(expectedProductId: CheckoutFixture.productId)
+        var expired = SignedFileBuilder.License()
+        expired.productId = "prod-other"
+        expired.expiry = "2026-01-01T00:00:00Z"
+        var suspended = expired
+        suspended.expiry = nil
+        suspended.suspended = true
+        var fileExpired = expired
+        fileExpired.expiry = nil
+        fileExpired.exp = Self.now - 3600
+        var future = expired
+        future.expiry = nil
+        future.iat = Self.now + 3600
+
+        for (name, spec) in [("expiry", expired), ("suspended", suspended),
+                             ("file exp", fileExpired), ("future iat", future)] {
+            #expect(error(spec, options: pin) == .productMismatch(
+                expected: CheckoutFixture.productId, actual: "prod-other"), "\(name)")
+        }
+    }
+
+    @Test("an expired or suspended file of another policy is POLICY_MISMATCH")
+    func policyBeatsTimeAndState() {
+        let pin = LicenseVerifyOptions(expectedPolicyIds: ["pol-wanted"])
+        var expired = SignedFileBuilder.License()
+        expired.expiry = "2026-01-01T00:00:00Z"
+        var suspended = SignedFileBuilder.License()
+        suspended.suspended = true
+        for spec in [expired, suspended] {
+            #expect(error(spec, options: pin)
+                == .policyMismatch(expected: ["pol-wanted"], actual: CheckoutFixture.policyId))
+        }
+    }
+
+    @Test("with the right product, the state errors still carry the verified licence")
+    func stateErrorsStillCarryThePayload() {
+        let pin = LicenseVerifyOptions(expectedProductId: CheckoutFixture.productId)
+        var spec = SignedFileBuilder.License()
+        spec.suspended = true
+        guard case .licenseSuspended(let license, _) = error(spec, options: pin) else {
+            Issue.record("expected licenseSuspended")
+            return
+        }
+        #expect(license.productId == CheckoutFixture.productId)
+    }
+
     // MARK: Always-on checks
 
     @Test("a plain file signed for another key throws licenseKeyMismatch")

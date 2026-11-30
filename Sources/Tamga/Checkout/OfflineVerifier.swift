@@ -15,8 +15,9 @@ public enum TamgaOffline {
     /// customer's licence, or another policy, is genuine and still must not
     /// unlock this one. On top of the individual checks this requires:
     ///
-    /// - `machine.licenseId == license.id`, else `.licenseMismatch`
-    ///   (a machine file that does not carry the id fails closed);
+    /// - the machine file carries `license_id` and `policy_id`, else
+    ///   `.offlineFileFormat` (an absent id is a payload error, never a pass);
+    /// - `machine.licenseId == license.id`, else `.licenseMismatch`;
     /// - `machine.policyId == license.policyId`, else `.policyMismatch`;
     /// - the machine file's fingerprint is `fingerprint`
     ///   (`.fingerprintMismatch`);
@@ -51,22 +52,19 @@ public enum TamgaOffline {
                 "The license declares a signing scheme this SDK does not recognise.")
         }
 
+        // The machine file's `license_id` and `policy_id` are required here: an
+        // absent id is a payload error, never a pass. Naming the expectations
+        // makes the stand-alone verify enforce exactly that.
+        guard let policyId = license.license.policyId else {
+            throw TamgaCheckoutError.offlineFileFormat("License file payload is missing the signed 'policy_id'.")
+        }
         let machine = try MachineFile.parse(machineFile).verifyWithClaims(
             signingKeys: signingKeys, scheme: scheme, licenseKey: credentials.licenseKey,
             fingerprint: credentials.fingerprint,
             options: MachineVerifyOptions(
                 requireEncrypted: options.requireEncrypted, requireExpiry: options.requireExpiry,
-                expectedLicenseId: license.license.id, now: options.resolvedNow))
-
-        guard machine.machine.licenseId == license.license.id else {
-            throw TamgaCheckoutError.licenseMismatch(
-                expected: license.license.id, actual: machine.machine.licenseId)
-        }
-        guard let policyId = license.license.policyId, machine.machine.policyId == policyId else {
-            throw TamgaCheckoutError.policyMismatch(
-                expected: license.license.policyId.map { [$0] } ?? [],
-                actual: machine.machine.policyId)
-        }
+                expectedLicenseId: license.license.id, expectedPolicyIds: [policyId],
+                now: options.resolvedNow))
         return VerifiedLicenseAndMachine(license: license, machine: machine)
     }
 }

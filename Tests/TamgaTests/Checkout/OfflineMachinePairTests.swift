@@ -114,12 +114,44 @@ struct OfflineMachinePairTests {
             expected: [CheckoutFixture.policyId], actual: "pol-other"))
     }
 
-    @Test("the pair helper fails closed on a machine file that carries no licence id")
-    func pairMissingLicenseId() {
+    @Test("the pair helper treats an absent licence or policy id as a payload error, never a pass")
+    func pairMissingMachineIds() {
+        var noLicense = SignedFileBuilder.Machine()
+        noLicense.licenseId = nil
+        var noPolicy = SignedFileBuilder.Machine()
+        noPolicy.policyId = nil
+        for machine in [noLicense, noPolicy] {
+            let error = checkoutError { _ = try pair(machine: machine) }
+            guard case .offlineFileFormat(let message)? = error else {
+                Issue.record("expected offlineFileFormat, got \(String(describing: error))")
+                continue
+            }
+            #expect(message.contains("missing the signed"))
+        }
+    }
+
+    @Test("a stand-alone machine verify tolerates absent ids until an expectation names them")
+    func standAloneMachineIds() throws {
         var machine = SignedFileBuilder.Machine()
         machine.licenseId = nil
-        let error = checkoutError { _ = try pair(machine: machine) }
-        #expect(error == .licenseMismatch(expected: CheckoutFixture.licenseId, actual: nil))
+        machine.policyId = nil
+        func verify(_ options: MachineVerifyOptions) throws {
+            var options = options
+            options.now = Self.now
+            _ = try MachineFile.parse(builder.machineFile(machine)).verifyWithClaims(
+                signingKeys: [builder.signingKey], scheme: .ed25519Sign,
+                licenseKey: SignedFileBuilder.licenseKey,
+                fingerprint: SignedFileBuilder.fingerprint, options: options)
+        }
+        try verify(MachineVerifyOptions())   // TODO-MACH-IDS: deferred, see MachineFile+Binding
+        for options in [MachineVerifyOptions(expectedLicenseId: CheckoutFixture.licenseId),
+                        MachineVerifyOptions(expectedPolicyIds: [CheckoutFixture.policyId])] {
+            let error = checkoutError { try verify(options) }
+            guard case .offlineFileFormat? = error else {
+                Issue.record("expected offlineFileFormat, got \(String(describing: error))")
+                continue
+            }
+        }
     }
 
     @Test("the pair helper rejects another machine's fingerprint and an empty one")

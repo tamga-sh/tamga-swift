@@ -217,7 +217,7 @@ extension TamgaCheckoutError {
         case .entitlementsUnavailable: return "entitlementsUnavailable"
         case .proofTooOld: return "proofTooOld"
         case .proofNotYetValid: return "proofNotYetValid"
-        case .proofBindingMismatch: return "proofBindingMismatch"
+        case .proofMismatch: return "proofMismatch"
         }
     }
 }

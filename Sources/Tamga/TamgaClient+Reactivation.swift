@@ -160,12 +160,12 @@ extension TamgaClient {
         }
         // The machine predates this call, so it is never deleted: surrendering a
         // seat the caller never offered up is not a rollback.
-        guard validation.meta.valid, validation.meta.code == .valid else {
+        guard validation.meta.clearsActivation else {
             if validation.meta.code.isOverLimit {
                 throw TamgaError.machineOverLimit(validation.meta)
             }
             throw TamgaError.activationRejected(
-                code: validation.meta.code, detail: validation.meta.detail, rollbackError: nil)
+                code: validation.meta.code, detail: validation.meta.detail)
         }
         return ActivationResult(machine: machine, meta: validation.meta)
     }

@@ -120,10 +120,9 @@ enum OfflineChecks {
         }
     }
 
-    /// Product, policy, licence state and entitlements, in that order.
-    static func checkLicense(
-        _ license: License, claims: LicenseFileClaims, now: Int64, options: LicenseVerifyOptions
-    ) throws {
+    /// Step 6: product and policy. The errors carry only the two ids, never the
+    /// verified licence or claims.
+    static func checkBinding(_ license: License, options: LicenseVerifyOptions) throws {
         if let expected = options.expectedProductId, license.productId != expected {
             throw TamgaCheckoutError.productMismatch(
                 expected: expected, actual: license.productId ?? "")
@@ -134,6 +133,15 @@ enum OfflineChecks {
                     expected: accepted.sorted(), actual: license.policyId)
             }
         }
+    }
+
+    /// Steps 8 and 9: licence state, then entitlements. A signed entitlement
+    /// code matches only byte for byte: no case folding, no trimming. The online
+    /// server matches `scope.entitlements` case-insensitively; an offline check
+    /// must not inherit that.
+    static func checkState(
+        _ license: License, claims: LicenseFileClaims, now: Int64, options: LicenseVerifyOptions
+    ) throws {
         if options.enforceLicenseState {
             if license.suspended {
                 throw TamgaCheckoutError.licenseSuspended(license, claims)

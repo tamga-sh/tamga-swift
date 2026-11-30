@@ -148,10 +148,12 @@ do {
     let activation = try await client.activateMachine(
         CreateMachineOptions(fingerprint: fingerprint, licenseId: licenseId))
     print("activated \(activation.machine.id), verdict \(activation.meta.code.wireValue)")
-} catch let TamgaError.activationRejected(code, _, rollbackError) {
+} catch let TamgaError.activationRejected(code, _) {
     // Any verdict but VALID (suspended, expired, wrong product, ...): the machine this call
-    // created was deleted again. A non-nil `rollbackError` means that delete failed.
-    print("not activated: \(code.wireValue); rollback failed: \(rollbackError != nil)")
+    // created was deleted again. (HEARTBEAT_NOT_STARTED is not a rejection: the machine is kept.)
+    print("not activated: \(code.wireValue)")
+} catch let TamgaError.activationRollbackFailed(code, _, rollbackError) {
+    print("not activated: \(code.wireValue); deleting the machine failed too: \(rollbackError)")
 }
 ```
 
@@ -398,8 +400,10 @@ issued for.
    perpetual licence's file never expires: pass a `ttl` at checkout and `requireExpiry` here for a
    bounded offline period.
 3. **A product-pinned client:** `TamgaClient(productId:)` (or `scope.product`). Validation, activation
-   and the client-side scope assertion then treat a licence of another product as
-   `PRODUCT_SCOPE_MISMATCH`, even from a server that drops the scope.
+   and the client-side scope assertion then treat a licence of another product — or a reply that does
+   not say which product it is — as `PRODUCT_SCOPE_MISMATCH`, even from a server that drops the scope.
+   Use `validateById`, never `quickValidate`: its reply is flat, carries no `product_id`, and cannot
+   be product-bound.
 4. **`ResponseSigning` with `require: true`**, so a validation reply cannot be forged or replayed.
 5. **Entitlements only from the signed `entitlements` / `metadata`**, never from `included`, which is
    unsigned. A file from a server that predates the field throws `.entitlementsUnavailable`.
@@ -454,10 +458,12 @@ func activate(_ client: TamgaClient, licenseId: String, fingerprint: String) asy
         let activation = try await client.activateMachine(
             CreateMachineOptions(fingerprint: fingerprint, licenseId: licenseId))
         print("activated machine \(activation.machine.id)")
-    } catch let TamgaError.activationRejected(code, _, rollbackError) {
-        // Any verdict but VALID: the machine was deleted again (unless
-        // `rollbackError` says that failed, in which case delete it yourself).
-        print("not activated: \(code.wireValue), rollback failed: \(rollbackError != nil)")
+    } catch let TamgaError.activationRejected(code, _) {
+        // Any verdict but VALID (and HEARTBEAT_NOT_STARTED): the machine was deleted again.
+        print("not activated: \(code.wireValue)")
+    } catch let TamgaError.activationRollbackFailed(code, _, rollbackError) {
+        // Rejected, and deleting the machine failed too: it still holds a seat.
+        print("not activated: \(code.wireValue); delete it yourself: \(rollbackError)")
     }
 }
 
@@ -528,10 +534,23 @@ Every claim here names the code that implements it.
   `expiry` are enforced by default (`LicenseVerifyOptions.enforceLicenseState`), and an `iat` more
   than 60 seconds ahead of the clock is refused as a clock-rollback signal.
 - **Validation replies can be signed** (`Sources/Tamga/ResponseSigning.swift`): Ed25519 over the
-  status, a recomputed `Content-Digest`, the request method and path, and the signature parameters,
-  with a per-request nonce echoed back and `created` held within 60 seconds of the signed `meta.ts`
-  (the local clock is not used). Verified against the shared vectors in
-  `Tests/TamgaTests/Fixtures/Vectors/`.
+  status, a recomputed `Content-Digest`, the request method and path, **the digest of the exact
+  request body bytes this SDK sent**, and the signature parameters. The body binding stops a relay
+  stripping `scope.fingerprint` or `scope.entitlements` from your request and forwarding the signed
+  `VALID` of the unscoped call. A request with a body must get the 5-component reply and a request
+  without one (`quickValidate`) the 4-component reply; the other form, including a downgrade, is
+  `RESPONSE_SIGNATURE_INVALID`. The request digest is recomputed locally, never read from the reply,
+  and the nonce is echoed back. `created` must be within 60 seconds of the signed `ts` (`meta.ts`, or
+  the top-level `ts` of the flat quick-validate reply); the local clock is not used. Verified
+  against all 11 cases of the shared vectors in `Tests/TamgaTests/Fixtures/Vectors/`. The `require`
+  setting covers 2xx replies only: an error reply is the usual typed error, but if it does carry
+  signature headers they are still checked.
+- **Offline check order** (`LicenseFile.verifiedPayload`): signature, encryption requirement,
+  decrypt, shape, key compare, **product and policy**, `exp`/`iat`, licence state, entitlements.
+  Product and policy come first so that an expired or suspended file of another product reports
+  `.productMismatch` and never reaches a grace-period handler that would keep reading its limits.
+  Entitlement codes match byte for byte: `"Pro"` is not `"pro"` (the online `scope.entitlements`
+  match is case-insensitive; do not rely on that offline).
 - **Secrets do not print.** `License`, `ValidationResult`, `TamgaClient` and every `AuthTransport`
   render the credential redacted in `print`, `debugPrint` and `dump`, and a transport error drops the
   failing URL, so a `.queryParameter` credential is not in it
@@ -596,7 +615,9 @@ deliberate boundaries, not oversights.
   policy's overage strategy decides which one refuses. `activateMachine` handles both: a
   create-time `422` throws `machineOverLimit` with nothing to roll back, and an overage-path
   rejection deletes the row it created. Every other verdict than `VALID` (suspended, expired, a
-  product-scope mismatch, ...) deletes it too and throws `TamgaError.activationRejected`.
+  product-scope mismatch, ...) deletes it too and throws `TamgaError.activationRejected` (or
+  `.activationRollbackFailed`, carrying both failures, if the delete failed). `HEARTBEAT_NOT_STARTED`
+  is the one exception: a machine created a moment ago cannot have pinged, so it is kept.
 - **The heartbeat window is `policy.heartbeat_duration`, and 600s is only the fallback** the
   server applies when the policy leaves that field null. `HeartbeatScheduler.window` and the
   `defaultInterval` derived from it are both computed against the 600s fallback, so on a policy

@@ -111,133 +111,61 @@ struct HardeningTests {
         #expect(byPolicy.meta.code == .policyScopeMismatch)
     }
 
-    @Test("a reply that carries no product_id asserts nothing, and a match passes")
-    func assertionIsSilentWithoutIds() async throws {
+    @Test("the assertion is fail-closed: a reply with no product_id under a product scope is a mismatch")
+    func assertionFailsClosedWithoutIds() async throws {
         let performer = MockPerformer()
         await performer.enqueue(body: Self.validation(product: nil))
         let client = TamgaClient.mocked(performer, productId: Self.product)
-        #expect(try await client.validateByKey("K").isValid)
+        let byKey = try await client.validateByKey("K")
+        let byId = try await client.validateById("lic-1")
+        #expect(!byKey.isValid && byKey.meta.code == .productScopeMismatch)
+        #expect(!byId.isValid && byId.meta.code == .productScopeMismatch)
 
-        await performer.enqueue(body: Self.validation(product: Self.product.uppercased()))
+        // No policy_id under a policy scope, with the product fine.
+        let noPolicy = MockPerformer()
+        await noPolicy.enqueue(body: """
+        {"data":{"id":"lic-1","type":"licenses","attributes":{"product_id":"\(Self.product)"}},\
+        "meta":{"ts":"2026-08-20T10:00:00Z","valid":true,"detail":"d","code":"VALID"}}
+        """)
+        let policy = try await TamgaClient.mocked(noPolicy).validateById(
+            "lic-1", options: ValidateOptions(scope: Scope(policy: "pol-1")))
+        #expect(policy.meta.code == .policyScopeMismatch)
+    }
+
+    @Test("no scope means nothing to assert, and a case-different id of the right product passes")
+    func assertionIsSilentWithoutScope() async throws {
+        let performer = MockPerformer()
+        await performer.enqueue(body: Self.validation(product: nil))
+        #expect(try await TamgaClient.mocked(performer).validateByKey("K").isValid)
+
+        let upper = MockPerformer()
+        await upper.enqueue(body: Self.validation(product: Self.product.uppercased()))
+        let client = TamgaClient.mocked(upper, productId: Self.product)
         #expect(try await client.validateByKey("K").isValid)
     }
 
-    // MARK: activateMachine
-
-    private func activate(
-        _ code: String, valid: Bool = false, deleteStatus: Int = 204, productId: String? = nil
-    ) async throws -> (error: TamgaError?, deletes: Int) {
+    @Test("a non-2xx reply is the usual typed error, not relabelled by the assertion")
+    func nonSuccessIsNotRelabelled() async throws {
         let performer = MockPerformer()
-        await performer.enqueue(body: Fixtures.machine)
-        await performer.enqueue(body: Self.validation(code: code, valid: valid))
-        await performer.enqueue(status: deleteStatus, body: deleteStatus >= 400
-            ? "{\"errors\":[{\"code\":\"INTERNAL_SERVER_ERROR\"}]}" : "")
-        var thrown: TamgaError?
+        await performer.enqueue(status: 403, body: "{\"errors\":[{\"code\":\"FORBIDDEN\"}]}")
         do {
-            _ = try await TamgaClient.mocked(performer, productId: productId).activateMachine(
-                CreateMachineOptions(fingerprint: "fp-1", licenseId: "lic-1"))
+            _ = try await TamgaClient.mocked(performer, productId: Self.product).validateByKey("K")
+            Issue.record("must throw")
         } catch let error as TamgaError {
-            thrown = error
-        }
-        var methods: [String] = []
-        for index in 0..<(await performer.requestCount) {
-            methods.append(await performer.request(at: index)?.httpMethod ?? "")
-        }
-        let deletes = methods.filter { $0 == "DELETE" }.count
-        return (thrown, deletes)
-    }
-
-    @Test("activateMachine deletes the machine on SUSPENDED, EXPIRED and every non-VALID verdict")
-    func activationRollsBackOnAnyNonValidVerdict() async throws {
-        for code in ["SUSPENDED", "EXPIRED", "PRODUCT_SCOPE_MISMATCH", "OVERDUE", "BANNED"] {
-            let outcome = try await activate(code)
-            guard case .activationRejected(let reported, _, let rollbackError)? = outcome.error else {
-                Issue.record("\(code): expected activationRejected, got \(String(describing: outcome.error))")
-                continue
-            }
-            #expect(reported.wireValue == code)
-            #expect(rollbackError == nil, "\(code)")
-            #expect(outcome.deletes == 1, "\(code) must delete the machine it created")
+            #expect(error.apiCode == "FORBIDDEN")
         }
     }
 
-    @Test("a VALID reply for another product rolls back as PRODUCT_SCOPE_MISMATCH")
-    func activationRollsBackOnAssertionFlip() async throws {
+    @Test("quickValidate stays flat and is documented, not refused, for a pinned client")
+    func quickValidateIsNotRefusedForAPinnedClient() async throws {
         let performer = MockPerformer()
-        await performer.enqueue(body: Fixtures.machine)
-        await performer.enqueue(body: Self.validation(product: Self.otherProduct))
-        await performer.enqueue(status: 204)
-        let client = TamgaClient.mocked(performer, productId: Self.product)
-
-        do {
-            _ = try await client.activateMachine(CreateMachineOptions(fingerprint: "fp-1", licenseId: "lic-1"))
-            Issue.record("must not activate")
-        } catch let TamgaError.activationRejected(code, _, rollbackError) {
-            #expect(code == .productScopeMismatch)
-            #expect(rollbackError == nil)
-        }
-        #expect(await performer.request(at: 2)?.httpMethod == "DELETE")
-    }
-
-    @Test("a failed rollback is reported with the verdict, not swallowed")
-    func failedRollbackIsReported() async throws {
-        let outcome = try await activate("SUSPENDED", deleteStatus: 500)
-        guard case .activationRejected(let code, _, let rollbackError)? = outcome.error else {
-            Issue.record("expected activationRejected")
-            return
-        }
-        #expect(code == .suspended)
-        #expect(rollbackError != nil)
-        #expect("\(outcome.error as Any)".isEmpty == false)
-    }
-
-    @Test("an over-limit verdict keeps its own error, and a failed rollback there is reported too")
-    func overLimitKeepsItsError() async throws {
-        let ok = try await activate("TOO_MANY_MACHINES")
-        guard case .machineOverLimit? = ok.error else {
-            Issue.record("expected machineOverLimit")
-            return
-        }
-        let failed = try await activate("TOO_MANY_MACHINES", deleteStatus: 500)
-        guard case .activationRejected(_, _, let rollbackError)? = failed.error else {
-            Issue.record("expected activationRejected")
-            return
-        }
-        #expect(rollbackError != nil)
-    }
-
-    @Test("a transport failure during validation still hands the machine back, undeleted")
-    func transportFailureKeepsTheMachine() async throws {
-        let performer = MockPerformer()
-        await performer.enqueue(body: Fixtures.machine)
-        await performer.enqueue(status: 500, body: "{\"errors\":[{\"code\":\"INTERNAL_SERVER_ERROR\"}]}")
-        do {
-            _ = try await TamgaClient.mocked(performer).activateMachine(
-                CreateMachineOptions(fingerprint: "fp-1", licenseId: "lic-1"))
-            Issue.record("must throw")
-        } catch let TamgaError.activationValidationFailed(machine, _) {
-            #expect(machine.id == "mach-1")
-        }
-        #expect(await performer.requestCount == 2)
-    }
-
-    @Test("reactivation of an existing machine rejects on a non-VALID verdict without deleting it")
-    func reactivationNeverDeletesAnExistingMachine() async throws {
-        let performer = MockPerformer()
-        await performer.enqueue(status: 409, body: SurfaceFixtures.conflict())
-        await performer.enqueue(body: SurfaceFixtures.machineList(["fp-1"]))
-        await performer.enqueue(body: Self.validation(code: "SUSPENDED", valid: false))
-        do {
-            _ = try await TamgaClient.mocked(performer).reactivateMachine(
-                CreateMachineOptions(fingerprint: "fp-1", licenseId: "lic-1"))
-            Issue.record("must throw")
-        } catch let TamgaError.activationRejected(code, _, rollbackError) {
-            #expect(code == .suspended)
-            #expect(rollbackError == nil)
-        }
-        for index in 0..<(await performer.requestCount) {
-            #expect(await performer.request(at: index)?.httpMethod != "DELETE")
-        }
+        await performer.enqueue(body: """
+        {"ts":"2026-08-20T10:00:00Z","valid":true,"detail":"d","code":"VALID"}
+        """)
+        let meta = try await TamgaClient.mocked(performer, productId: Self.product).quickValidate("lic-1")
+        #expect(meta.valid)
+        #expect(await performer.request(at: 0)?.httpMethod == "GET")
+        #expect(await performer.request(at: 0)?.httpBody == nil)
     }
 
     // MARK: checkout

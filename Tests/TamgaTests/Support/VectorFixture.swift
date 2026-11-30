@@ -59,42 +59,63 @@ struct ProofV2Vectors: Decodable {
 struct SignatureVectorRequest: Decodable {
     let method: String
     let path: String
-    let tamgaAcceptSignature: String
+    /// The exact string the SDK sends, or `nil` for a request without a body.
+    let body: String?
+    let headers: [String: String]
+}
+
+struct SignatureVectorOutcome: Decodable {
+    let verification: String
+    let failedStep: String?
+    let clientScopeAssertion: String?
 
     private enum CodingKeys: String, CodingKey {
-        case method, path, tamgaAcceptSignature = "tamga_accept_signature"
+        case verification
+        case failedStep = "failed_step"
+        case clientScopeAssertion = "client_scope_assertion"
+    }
+}
+
+struct SignatureVectorResponse: Decodable {
+    let status: Int
+    let body: String
+    let headers: [String: String]
+}
+
+struct SignatureVectorCase: Decodable {
+    let name: String
+    let request: SignatureVectorRequest
+    let response: SignatureVectorResponse
+    let outcome: SignatureVectorOutcome
+
+    /// The nonce the SDK sends for this case.
+    var nonce: String {
+        (request.headers["Tamga-Accept-Signature"] ?? "").components(separatedBy: "nonce=\"").last?
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? ""
+    }
+
+    /// The path segments after `/v1/accounts/{account}`.
+    var routeSegments: [String] {
+        Array(request.path.split(separator: "/").map(String.init).dropFirst(3))
+    }
+
+    var accountId: String {
+        request.path.split(separator: "/").map(String.init)[2]
     }
 }
 
 struct ResponseSignatureVectors: Decodable {
-    struct Response: Decodable {
-        let status: Int
-        let body: String
-        let headers: [String: String]
-    }
-
-    struct Case: Decodable {
-        let name: String
-        let request: SignatureVectorRequest
-        let response: Response
-        let expect: String
-
-        /// The nonce the request sent, read from its `Tamga-Accept-Signature`.
-        var nonce: String {
-            request.tamgaAcceptSignature.components(separatedBy: "nonce=\"").last?
-                .trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? ""
-        }
-    }
-
+    let version: Int
     let publicKeyB64: String
     let kid: String
     let otherPublicKeyB64: String
     let expectedProductId: String
-    let cases: [Case]
+    let cases: [SignatureVectorCase]
 
     private enum CodingKeys: String, CodingKey {
-        case publicKeyB64 = "public_key_b64", kid
+        case version, kid, cases
+        case publicKeyB64 = "public_key_b64"
         case otherPublicKeyB64 = "other_public_key_b64"
-        case expectedProductId = "expected_product_id", cases
+        case expectedProductId = "expected_product_id"
     }
 }

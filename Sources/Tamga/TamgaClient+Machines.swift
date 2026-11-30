@@ -57,12 +57,17 @@ extension TamgaClient {
     /// `MEMORY_LIMIT_EXCEEDED` -> `TOO_MUCH_MEMORY`, `DISK_LIMIT_EXCEEDED` ->
     /// `TOO_MUCH_DISK`).
     ///
-    /// - **Any verdict other than `VALID` rolls the machine back.** Not only the
-    ///   over-limit codes: `SUSPENDED`, `EXPIRED`, `PRODUCT_SCOPE_MISMATCH` and
-    ///   every other code delete the machine this call created and throw
-    ///   `TamgaError.activationRejected(code:detail:rollbackError:)`. A
-    ///   non-nil `rollbackError` means the delete itself failed: the machine
-    ///   still exists and holds a seat, so remove it with `deleteMachine(_:)`.
+    /// - **Any verdict other than `VALID` rolls the machine back**, except
+    ///   `HEARTBEAT_NOT_STARTED`. Not only the over-limit codes: `SUSPENDED`,
+    ///   `EXPIRED`, `PRODUCT_SCOPE_MISMATCH` and every other code delete the
+    ///   machine this call created and throw
+    ///   `TamgaError.activationRejected(code:detail:)`. If the delete itself
+    ///   fails, `TamgaError.activationRollbackFailed` carries both failures: the
+    ///   machine still exists and holds a seat, so remove it with
+    ///   `deleteMachine(_:)`. `HEARTBEAT_NOT_STARTED` keeps the machine and
+    ///   returns as for `VALID`: a machine created a moment ago cannot have
+    ///   pinged yet, and a policy that requires heartbeats reports that verdict
+    ///   on every fresh activation. Start the heartbeat.
     ///   A product pin on the client (`productId`) or `scope.product` makes a
     ///   licence of another product land here as `PRODUCT_SCOPE_MISMATCH`.
     ///
@@ -100,7 +105,7 @@ extension TamgaClient {
             throw TamgaError.activationValidationFailed(machine: machine, underlying: error)
         }
 
-        guard validation.meta.valid, validation.meta.code == .valid else {
+        guard validation.meta.clearsActivation else {
             throw await rollBack(machine, because: validation.meta)
         }
         return ActivationResult(machine: machine, meta: validation.meta)
@@ -113,10 +118,10 @@ extension TamgaClient {
         do {
             try await deleteMachine(machine.id)
         } catch {
-            return .activationRejected(code: meta.code, detail: meta.detail, rollbackError: error)
+            return .activationRollbackFailed(code: meta.code, detail: meta.detail, rollbackError: error)
         }
         if meta.code.isOverLimit { return .machineOverLimit(meta) }
-        return .activationRejected(code: meta.code, detail: meta.detail, rollbackError: nil)
+        return .activationRejected(code: meta.code, detail: meta.detail)
     }
 
     fileprivate func createMachineNormalizingLimits(

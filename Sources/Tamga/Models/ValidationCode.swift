@@ -167,6 +167,16 @@ public struct ValidationMeta: Equatable, Sendable {
 }
 
 /// The wire shape of a validation meta block, decoded then flattened.
+extension ValidationMeta {
+    /// Whether this verdict lets an activation stand. `VALID` does, and so does
+    /// `HEARTBEAT_NOT_STARTED`: a machine created a moment ago cannot have sent
+    /// its first heartbeat, so rolling back on it would fail every activation
+    /// under a policy that requires heartbeats.
+    var clearsActivation: Bool {
+        (valid && code == .valid) || code == .heartbeatNotStarted
+    }
+}
+
 struct ValidationMetaWire: Decodable {
     let ts: Date?
     let valid: Bool?
