@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.0](https://github.com/tamga-sh/tamga-swift/compare/v1.3.4...v1.4.0) (2026-11-30)
+
+
+### Features
+
+* **security:** bind offline files and online replies to product, policy and machine ([#42](https://github.com/tamga-sh/tamga-swift/issues/42)) ([b4e5a63](https://github.com/tamga-sh/tamga-swift/commit/b4e5a631e474a9df350fafeb55cf4eadebb1a669))
+
+
+### Bug Fixes
+
+* **deps:** require swift-crypto 4.5.2 and refresh swift-asn1 ([#40](https://github.com/tamga-sh/tamga-swift/issues/40)) ([8a029bf](https://github.com/tamga-sh/tamga-swift/commit/8a029bf549277395e27463b05f1b2877a92bf352))
+
 ## [1.3.4](https://github.com/tamga-sh/tamga-swift/compare/v1.3.3...v1.3.4) (2026-09-12)
 
 
