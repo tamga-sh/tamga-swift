@@ -81,6 +81,8 @@ public struct TamgaClient: Sendable {
 
     let transport: Transport
     let entitlementCache: EntitlementCache
+    /// The product this client is pinned to, if any. See `init(... productId:)`.
+    let productId: String?
 
     /// Creates a client.
     ///
@@ -117,7 +119,9 @@ public struct TamgaClient: Sendable {
         origin: String? = nil,
         maxRetries: Int = TamgaClient.defaultMaxRetries,
         timeout: TimeInterval = TamgaClient.defaultTimeout,
-        maxResponseBytes: Int = TamgaClient.defaultMaxResponseBytes
+        maxResponseBytes: Int = TamgaClient.defaultMaxResponseBytes,
+        productId: String? = nil,
+        responseSigning: ResponseSigning? = nil
     ) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
@@ -137,7 +141,8 @@ public struct TamgaClient: Sendable {
                   otp: otp, origin: origin, maxRetries: maxRetries,
                   performer: URLSessionTransport(configuration: configuration,
                                                  maxResponseBytes: maxResponseBytes),
-                  maxResponseBytes: maxResponseBytes)
+                  maxResponseBytes: maxResponseBytes, productId: productId,
+                  responseSigning: responseSigning)
     }
 
     /// Creates a client over a caller-supplied request performer.
@@ -154,9 +159,13 @@ public struct TamgaClient: Sendable {
         maxRetries: Int = TamgaClient.defaultMaxRetries,
         performer: any HTTPRequestPerforming,
         maxResponseBytes: Int = TamgaClient.defaultMaxResponseBytes,
+        productId: String? = nil,
+        responseSigning: ResponseSigning? = nil,
         jitterMilliseconds: @escaping @Sendable () -> UInt64 = { UInt64.random(in: 0..<1000) },
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        nonceGenerator: (@Sendable () -> String)? = nil
     ) {
+        self.productId = productId
         self.transport = Transport(
             performer: performer,
             host: Self.normalizeHost(host),
@@ -168,6 +177,8 @@ public struct TamgaClient: Sendable {
             origin: origin,
             maxRetries: max(0, maxRetries),
             maxResponseBytes: maxResponseBytes,
+            responseSigning: responseSigning,
+            nonceGenerator: nonceGenerator ?? ResponseSignatureVerifier.randomNonce,
             jitterMilliseconds: jitterMilliseconds
         )
         self.entitlementCache = EntitlementCache(now: now)
@@ -193,26 +204,47 @@ public struct TamgaClient: Sendable {
 
     /// Validates a license by its raw key.
     ///
-    /// This endpoint takes no scope -- use `validateById` for scoped
-    /// validation.
-    public func validateByKey(_ key: String) async throws -> ValidationResult {
+    /// Pass a `Scope` to constrain the verdict (`product`, `policy`, `user`,
+    /// `environment`, `entitlements`, `fingerprint`; `version` and `checksum`
+    /// are never sent). It travels as a top-level `scope` member next to `key`.
+    /// A server that predates the member **drops it silently**, which is why
+    /// the client also checks the reply itself: see "Client-side scope
+    /// assertion" below.
+    ///
+    /// **Client-side scope assertion.** When the effective scope (the `scope`
+    /// argument, with the client's `productId` filling `product` if it is
+    /// unset) names a product or a policy, and the reply's licence carries a
+    /// `product_id` / `policy_id` that differs, the result is reported
+    /// `valid == false` with `PRODUCT_SCOPE_MISMATCH` / `POLICY_SCOPE_MISMATCH`
+    /// whatever the server said. One account serves every product, so without
+    /// this a key bought for product A validates in product B.
+    public func validateByKey(_ key: String, scope: Scope? = nil) async throws -> ValidationResult {
+        let effective = effectiveScope(scope)
+        var body: [String: JSONValue] = ["key": .string(key)]
+        if let effective, case .object(let rendered) = effective.requestValue, !rendered.isEmpty {
+            body["scope"] = .object(rendered)
+        }
         let data = try await transport.postJSON(
-            ["licenses", "actions", "validate-key"],
-            body: .object(["key": .string(key)])
-        )
-        return try Self.decodeValidation(data)
+            ["licenses", "actions", "validate-key"], body: .object(body), signResponse: true)
+        return Self.assertScope(try Self.decodeValidation(data), effective)
     }
 
     /// Validates a license by id, optionally constrained by a `Scope`.
+    ///
+    /// The scope assertion described on `validateByKey(_:scope:)` applies here
+    /// too, and the client's `productId` pin fills `scope.product`.
     public func validateById(
         _ licenseId: String,
         options: ValidateOptions = ValidateOptions()
     ) async throws -> ValidationResult {
+        let effective = effectiveScope(options.scope)
+        var merged = options
+        merged.scope = effective
         let data = try await transport.postJSON(
             ["licenses", licenseId, "actions", "validate"],
-            body: options.requestBody
+            body: merged.requestBody, signResponse: true
         )
-        return try Self.decodeValidation(data)
+        return Self.assertScope(try Self.decodeValidation(data), effective)
     }
 
     /// Validates a license by id, returning only the verdict.
@@ -244,7 +276,8 @@ public struct TamgaClient: Sendable {
     ///   `Origin` and are unaffected. Checking in does not substitute; that
     ///   writes a different column.
     public func quickValidate(_ licenseId: String) async throws -> ValidationMeta {
-        let data = try await transport.getJSON(["licenses", licenseId, "actions", "validate"])
+        let data = try await transport.getJSON(
+            ["licenses", licenseId, "actions", "validate"], signResponse: true)
         return try Self.decode(ValidationMetaWire.self, from: data).flattened
     }
 
@@ -285,16 +318,52 @@ public struct TamgaClient: Sendable {
 
     private func checkOut(_ segments: [String], options: CheckOutOptions) async throws -> String {
         try options.validate()
+        let encrypt = options.resolvedEncrypt(usesLicenseKeyAuth: transport.usesLicenseKeyAuth)
         if options.usePost {
-            let data = try await transport.postJSON(segments, body: options.requestBody)
+            let data = try await transport.postJSON(segments, body: options.requestBody(encrypt: encrypt))
             let envelope = try Self.decode(DataEnvelope<CheckoutFileAttributes>.self, from: data)
             return envelope.data.attributes?.certificate ?? ""
         }
-        var query = [URLQueryItem(name: "encrypt", value: options.encrypt ? "true" : "false")]
+        var query = [URLQueryItem(name: "encrypt", value: encrypt ? "true" : "false")]
         if let ttl = options.ttl {
             query.append(URLQueryItem(name: "ttl", value: String(ttl)))
         }
         return try await transport.getText(segments, query: query)
+    }
+
+    // MARK: - Product pin and scope assertion
+
+    /// The scope a validation is really made under: the caller's, with the
+    /// client's `productId` filling `product` when the caller left it unset. An
+    /// explicit scope wins on conflict.
+    func effectiveScope(_ scope: Scope?) -> Scope? {
+        guard let productId else { return scope }
+        var merged = scope ?? Scope()
+        if merged.product == nil { merged.product = productId }
+        return merged
+    }
+
+    /// Flips a verdict whose own licence contradicts the scope that was asked
+    /// for. Needs the licence's ids, so an id absent from the reply asserts
+    /// nothing.
+    static func assertScope(_ result: ValidationResult, _ scope: Scope?) -> ValidationResult {
+        guard let scope else { return result }
+        func differs(_ expected: String?, _ actual: String?) -> Bool {
+            guard let expected, let actual else { return false }
+            return expected.lowercased() != actual.lowercased()
+        }
+        let mismatch: (ValidationCode, String)?
+        if differs(scope.product, result.license.productId) {
+            mismatch = (.productScopeMismatch, "the license belongs to a different product than the scope")
+        } else if differs(scope.policy, result.license.policyId) {
+            mismatch = (.policyScopeMismatch, "the license belongs to a different policy than the scope")
+        } else {
+            mismatch = nil
+        }
+        guard let (code, detail) = mismatch else { return result }
+        return ValidationResult(
+            license: result.license,
+            meta: ValidationMeta(ts: result.meta.ts, valid: false, detail: detail, code: code))
     }
 
     // MARK: - Decoding helpers

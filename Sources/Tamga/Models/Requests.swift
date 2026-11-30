@@ -173,18 +173,42 @@ public struct CheckOutOptions: Equatable, Sendable {
     /// The largest time-to-live the server accepts, in seconds -- one year.
     public static let maxTtlSeconds = 31_536_000
 
-    /// Requested time-to-live in seconds, or `nil` for the server default.
+    /// Requested time-to-live in seconds, or `nil` to send none.
+    ///
+    /// There is no server default `ttl`: the file's `exp` is capped at the
+    /// licence's own expiry, so with no `ttl` it is exactly that expiry, and for
+    /// a licence with no expiry the file never expires. A perpetual licence
+    /// checked out without a `ttl` therefore stays perpetual -- deliberately, so
+    /// an on-premises site that cannot reach Tamga keeps its licence. Pass a
+    /// `ttl` for a bounded offline period, and have the verifier require an
+    /// expiry (`LicenseVerifyOptions.requireExpiry`).
     public var ttl: Int?
     /// Whether to request an encrypted certificate.
-    public var encrypt: Bool
+    ///
+    /// Left unset (`nil` at init) this is `true` under licence-key
+    /// authentication -- the server answers `422 ENCRYPTION_REQUIRED` to a
+    /// licence holder asking for a plain file, and a plain file is readable and
+    /// replaceable by anyone holding the public key -- and `false` under every
+    /// other credential. Passing `true` or `false` explicitly always wins.
+    public var encrypt: Bool {
+        get { explicitEncrypt ?? false }
+        set { explicitEncrypt = newValue }
+    }
     /// Whether to use the JSON:API POST variant instead of the raw GET variant.
     public var usePost: Bool
 
+    private var explicitEncrypt: Bool?
+
     /// Creates checkout options.
-    public init(ttl: Int? = nil, encrypt: Bool = false, usePost: Bool = false) {
+    public init(ttl: Int? = nil, encrypt: Bool? = nil, usePost: Bool = false) {
         self.ttl = ttl
-        self.encrypt = encrypt
+        self.explicitEncrypt = encrypt
         self.usePost = usePost
+    }
+
+    /// The `encrypt` flag actually sent.
+    func resolvedEncrypt(usesLicenseKeyAuth: Bool) -> Bool {
+        explicitEncrypt ?? usesLicenseKeyAuth
     }
 
     /// Validates the time-to-live client-side, so an obviously bad value fails
@@ -199,7 +223,7 @@ public struct CheckOutOptions: Equatable, Sendable {
     }
 
     /// The request body for the POST variant.
-    var requestBody: JSONValue {
+    func requestBody(encrypt: Bool) -> JSONValue {
         .object([
             "meta": .object([
                 "encrypt": .bool(encrypt),
@@ -239,13 +263,25 @@ public struct ValidateOptions: Equatable, Sendable {
 }
 
 /// A license together with the validation verdict returned alongside it.
-public struct ValidationResult: Equatable, Sendable {
+public struct ValidationResult: Equatable, Sendable, CustomStringConvertible,
+    CustomDebugStringConvertible, CustomReflectable {
     /// The license resource.
     public let license: License
     /// The validation verdict. Branch on `meta.code`.
     public let meta: ValidationMeta
 
     /// Whether validation passed.
+    public var description: String {
+        "ValidationResult(license: \(license), valid: \(meta.valid), code: \(meta.code.wireValue))"
+    }
+
+    public var debugDescription: String { description }
+
+    /// `license` carries its own redaction, so the whole result is safe to dump.
+    public var customMirror: Mirror {
+        Mirror(self, children: ["license": license, "meta": meta], displayStyle: .struct)
+    }
+
     public var isValid: Bool { meta.valid }
 }
 
@@ -263,5 +299,18 @@ public struct OfflineProofResult: Equatable, Sendable {
     /// The machine the proof was generated for.
     public let machine: Machine
     /// The proof string, beginning with the `v1x0.` version prefix.
+    ///
+    /// Deprecated in favour of `proofV2`: a v1x0 proof carries no time and no
+    /// licence or product binding, so a captured proof verifies for as long as
+    /// the machine's fingerprint and dataset do.
     public let proof: String?
+    /// `meta.proof_v2`, or `nil` when the server predates it. Verify it with
+    /// `MachineProof.verifyV2`.
+    public let proofV2: String?
+
+    init(machine: Machine, proof: String?, proofV2: String? = nil) {
+        self.machine = machine
+        self.proof = proof
+        self.proofV2 = proofV2
+    }
 }

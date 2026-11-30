@@ -158,8 +158,14 @@ extension TamgaClient {
         } catch {
             throw TamgaError.activationValidationFailed(machine: machine, underlying: error)
         }
-        if validation.meta.code.isOverLimit {
-            throw TamgaError.machineOverLimit(validation.meta)
+        // The machine predates this call, so it is never deleted: surrendering a
+        // seat the caller never offered up is not a rollback.
+        guard validation.meta.valid, validation.meta.code == .valid else {
+            if validation.meta.code.isOverLimit {
+                throw TamgaError.machineOverLimit(validation.meta)
+            }
+            throw TamgaError.activationRejected(
+                code: validation.meta.code, detail: validation.meta.detail, rollbackError: nil)
         }
         return ActivationResult(machine: machine, meta: validation.meta)
     }

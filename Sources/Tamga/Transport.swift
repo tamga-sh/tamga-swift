@@ -91,6 +91,8 @@ struct Transport: Sendable {
     private let origin: String?
     private let maxRetries: Int
     private let maxResponseBytes: Int
+    private let responseSigning: ResponseSigning?
+    private let nonceGenerator: @Sendable () -> String
     /// Injected so retry backoff is deterministic under test. Returns the
     /// jitter to add, in milliseconds.
     private let jitterMilliseconds: @Sendable () -> UInt64
@@ -106,8 +108,12 @@ struct Transport: Sendable {
         origin: String? = nil,
         maxRetries: Int,
         maxResponseBytes: Int = Transport.maxResponseBytes,
+        responseSigning: ResponseSigning? = nil,
+        nonceGenerator: @escaping @Sendable () -> String = ResponseSignatureVerifier.randomNonce,
         jitterMilliseconds: @escaping @Sendable () -> UInt64 = { UInt64.random(in: 0..<1000) }
     ) {
+        self.responseSigning = responseSigning
+        self.nonceGenerator = nonceGenerator
         self.performer = performer
         self.host = host
         self.accountId = accountId
@@ -149,6 +155,15 @@ struct Transport: Sendable {
     /// the portal. Nothing stops a non-browser client sending any value it
     /// likes, this one included, so satisfying the gate here is a
     /// configuration step and not a claim to any browser's authority.
+    /// Whether the credential is a licence key, whose holders the server
+    /// refuses plain checkout files.
+    var usesLicenseKeyAuth: Bool {
+        switch auth {
+        case .licenseKey, .basicLicenseKey: return true
+        default: return false
+        }
+    }
+
     private var originHeader: String? {
         guard case .sessionCookie = auth else { return nil }
         return origin ?? Self.defaultPortalOrigin
@@ -156,9 +171,13 @@ struct Transport: Sendable {
 
     // MARK: - Requests
 
-    func getJSON(_ segments: [String], query: [URLQueryItem] = []) async throws -> Data {
+    /// - Parameter signResponse: ask for, and verify, a signed reply. Only the
+    ///   three validation routes set it, and only does anything when the client
+    ///   was configured with `ResponseSigning`.
+    func getJSON(_ segments: [String], query: [URLQueryItem] = [],
+                 signResponse: Bool = false) async throws -> Data {
         try await send(method: "GET", segments: segments, query: query, body: nil,
-                       accept: "application/vnd.api+json")
+                       accept: "application/vnd.api+json", signResponse: signResponse)
     }
 
     /// Performs a `GET` whose route answers `204 No Content` as a meaningful
@@ -187,9 +206,10 @@ struct Transport: Sendable {
                        accept: "application/json", scope: .publicRoot)
     }
 
-    func postJSON(_ segments: [String], body: JSONValue?) async throws -> Data {
+    func postJSON(_ segments: [String], body: JSONValue?,
+                  signResponse: Bool = false) async throws -> Data {
         try await send(method: "POST", segments: segments, query: [], body: body,
-                       accept: "application/vnd.api+json")
+                       accept: "application/vnd.api+json", signResponse: signResponse)
     }
 
     func patchJSON(_ segments: [String], body: JSONValue?) async throws -> Data {
@@ -210,14 +230,15 @@ struct Transport: Sendable {
 
     private func send(method: String, segments: [String], query: [URLQueryItem],
                       body: JSONValue?, accept: String,
-                      scope: RouteScope = .account) async throws -> Data {
+                      scope: RouteScope = .account, signResponse: Bool = false) async throws -> Data {
         try await sendWithStatus(method: method, segments: segments, query: query, body: body,
-                                 accept: accept, scope: scope).0
+                                 accept: accept, scope: scope, signResponse: signResponse).0
     }
 
     private func sendWithStatus(method: String, segments: [String], query: [URLQueryItem],
                                 body: JSONValue?, accept: String,
-                                scope: RouteScope = .account) async throws -> (Data, Int) {
+                                scope: RouteScope = .account,
+                                signResponse: Bool = false) async throws -> (Data, Int) {
         let allSegments = scope == .account
             ? ["v1", "accounts", accountId] + segments
             : segments
@@ -231,9 +252,21 @@ struct Transport: Sendable {
         }
         let path = "/" + allSegments.joined(separator: "/")
         let retryable = Self.isRetryable(method: method, path: path)
-        let request = try buildRequest(method: method, segments: allSegments, query: query,
+        var request = try buildRequest(method: method, segments: allSegments, query: query,
                                        body: encodedBody, accept: accept,
                                        sendsCredential: scope.sendsCredential)
+        // A fresh nonce per request; the reply must echo it. Retries after a
+        // 429 reuse it, which is sound: the 429 reply is never verified or
+        // accepted, so no signed reply for this nonce exists before the one
+        // that is.
+        let signing = signResponse ? responseSigning : nil
+        let signedRequest = signing.map { _ in
+            SignedRequestInfo(method: method, url: request.url, nonce: nonceGenerator())
+        }
+        if let signedRequest {
+            request.setValue(ResponseSignatureVerifier.acceptHeader(nonce: signedRequest.nonce),
+                             forHTTPHeaderField: "Tamga-Accept-Signature")
+        }
 
         var attempt = 0
         while true {
@@ -241,6 +274,10 @@ struct Transport: Sendable {
 
             if response.statusCode != 429 || !retryable || attempt >= maxRetries {
                 try throwIfError(data: data, response: response)
+                if let signing, let signedRequest {
+                    try ResponseSignatureVerifier.verify(
+                        response: response, body: data, request: signedRequest, signing: signing)
+                }
                 return (data, response.statusCode)
             }
 
@@ -272,7 +309,8 @@ struct Transport: Sendable {
         } catch let error as TamgaError {
             throw error
         } catch {
-            throw TamgaError.transport(message: "Request failed.", underlying: error)
+            throw TamgaError.transport(
+                message: "Request failed.", underlying: Self.withoutRequestURL(error))
         }
     }
 

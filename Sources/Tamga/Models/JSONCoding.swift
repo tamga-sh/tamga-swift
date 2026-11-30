@@ -72,3 +72,11 @@ extension JSONEncoder.DateEncodingStrategy {
         try container.encode(iso8601FormatterWithFractionalSeconds.string(from: date))
     }
 }
+
+/// ISO 8601 parsing for values read outside a `Decodable` (signature checks).
+enum TamgaDates {
+    static func parse(_ text: String) -> Date? {
+        iso8601FormatterWithFractionalSeconds.date(from: text)
+            ?? iso8601FormatterWithoutFractionalSeconds.date(from: text)
+    }
+}

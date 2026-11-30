@@ -101,6 +101,33 @@ extension Transport {
 }
 
 extension Transport {
+    /// Strips the request URL out of a transport error.
+    ///
+    /// `.queryParameter` authentication puts the credential in the query string,
+    /// and `URLError` and `NSError` both carry the failing URL -- query and all
+    /// -- in `userInfo`, where `String(describing:)`, `dump` and a crash report
+    /// will print it. The error is rebuilt without those keys, recursively
+    /// through `NSUnderlyingError`.
+    static func withoutRequestURL(_ error: any Error) -> any Error {
+        let nsError = error as NSError
+        let urlKeys: Set<String> = [
+            NSURLErrorFailingURLErrorKey, NSURLErrorFailingURLStringErrorKey, "NSErrorFailingURLKey",
+            "NSErrorFailingURLStringKey", "_NSURLErrorFailingURLSessionTaskErrorKey",
+            "_NSURLErrorRelatedURLSessionTaskErrorKey"
+        ]
+        var userInfo = nsError.userInfo.filter { !urlKeys.contains($0.key) }
+        if let underlying = userInfo[NSUnderlyingErrorKey] as? any Error {
+            userInfo[NSUnderlyingErrorKey] = withoutRequestURL(underlying)
+        }
+        if let description = userInfo[NSLocalizedDescriptionKey] as? String {
+            userInfo[NSLocalizedDescriptionKey] = description.replacingOccurrences(
+                of: #"\?[^\s"')]*"#, with: "", options: .regularExpression)
+        }
+        return NSError(domain: nsError.domain, code: nsError.code, userInfo: userInfo)
+    }
+}
+
+extension Transport {
     /// Which shape of route a request is for.
     ///
     /// One value rather than two independent flags, because the two properties are

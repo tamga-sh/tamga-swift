@@ -23,6 +23,7 @@ struct ListEnvelope<Attributes: Decodable>: Decodable {
 /// The `meta` block of a generate-offline-proof response.
 struct ProofMeta: Decodable {
     let proof: String?
+    let proofV2: String?
 }
 
 /// The attribute bag of a `license-files`/`machine-files` checkout resource.

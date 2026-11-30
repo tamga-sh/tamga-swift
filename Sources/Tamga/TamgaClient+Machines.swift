@@ -57,6 +57,15 @@ extension TamgaClient {
     /// `MEMORY_LIMIT_EXCEEDED` -> `TOO_MUCH_MEMORY`, `DISK_LIMIT_EXCEEDED` ->
     /// `TOO_MUCH_DISK`).
     ///
+    /// - **Any verdict other than `VALID` rolls the machine back.** Not only the
+    ///   over-limit codes: `SUSPENDED`, `EXPIRED`, `PRODUCT_SCOPE_MISMATCH` and
+    ///   every other code delete the machine this call created and throw
+    ///   `TamgaError.activationRejected(code:detail:rollbackError:)`. A
+    ///   non-nil `rollbackError` means the delete itself failed: the machine
+    ///   still exists and holds a seat, so remove it with `deleteMachine(_:)`.
+    ///   A product pin on the client (`productId`) or `scope.product` makes a
+    ///   licence of another product land here as `PRODUCT_SCOPE_MISMATCH`.
+    ///
     /// - Throws: `TamgaError.machineOverLimit` if either check reported an
     ///   over-limit condition. On the validate-time path the machine has already
     ///   been deleted by then; on the create-time path no machine was ever
@@ -91,19 +100,25 @@ extension TamgaClient {
             throw TamgaError.activationValidationFailed(machine: machine, underlying: error)
         }
 
-        if validation.meta.code.isOverLimit {
-            await deleteIgnoringFailure(machine.id)
-            throw TamgaError.machineOverLimit(validation.meta)
+        guard validation.meta.valid, validation.meta.code == .valid else {
+            throw await rollBack(machine, because: validation.meta)
         }
         return ActivationResult(machine: machine, meta: validation.meta)
     }
 
-    /// Creates a machine, converting a create-time policy-limit `422` into the
-    /// same `machineOverLimit` a validate-time limit produces.
-    ///
-    /// No rollback is attempted here on purpose: the server refused before
-    /// writing a row, so there is no seat to reclaim and a `DELETE` against an
-    /// id that was never issued would only produce a second, misleading error.
+    /// Deletes the machine this activation created and builds the error to
+    /// throw. The rollback failing is reported, never swallowed: the machine
+    /// then still holds a seat.
+    private func rollBack(_ machine: Machine, because meta: ValidationMeta) async -> TamgaError {
+        do {
+            try await deleteMachine(machine.id)
+        } catch {
+            return .activationRejected(code: meta.code, detail: meta.detail, rollbackError: error)
+        }
+        if meta.code.isOverLimit { return .machineOverLimit(meta) }
+        return .activationRejected(code: meta.code, detail: meta.detail, rollbackError: nil)
+    }
+
     fileprivate func createMachineNormalizingLimits(
         _ options: CreateMachineOptions
     ) async throws -> Machine {
@@ -122,9 +137,6 @@ extension TamgaClient {
     /// original cause. The worst case is an orphaned machine row an operator
     /// can see and remove, whereas a swallowed root cause leaves nothing to act
     /// on.
-    fileprivate func deleteIgnoringFailure(_ machineId: String) async {
-        try? await deleteMachine(machineId)
-    }
 
     /// Sends a heartbeat ping for a machine.
     ///
@@ -189,7 +201,8 @@ extension TamgaClient {
         let envelope = try Self.decode(
             DataMetaEnvelope<MachineAttributes, ProofMeta>.self, from: data)
         return OfflineProofResult(machine: Machine.fromResource(envelope.data),
-                                  proof: envelope.meta?.proof)
+                                  proof: envelope.meta?.proof,
+                                  proofV2: envelope.meta?.proofV2)
     }
 
     // MARK: - Components and processes
