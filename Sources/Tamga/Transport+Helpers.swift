@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
 /// `Transport`'s pure helpers: version sanitizing, path-segment encoding,
 /// retry eligibility and backoff timing.
 ///

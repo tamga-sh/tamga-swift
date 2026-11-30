@@ -110,6 +110,13 @@ public struct TamgaClient: Sendable {
     ///   - maxRetries: How many times a rate-limited request is retried. Zero
     ///     disables retrying.
     ///   - timeout: Per-request timeout.
+    ///   - productId: The product this app is. Fills `scope.product` of every
+    ///     validation and activation unless the call names one, and arms the
+    ///     client-side scope assertion: a reply for another product is reported
+    ///     `PRODUCT_SCOPE_MISMATCH` even from a server that dropped the scope.
+    ///     One account serves every product, so set it.
+    ///   - responseSigning: Ask for, and verify, signed validation replies with a
+    ///     key set compiled into your build. Set `require: true`.
     public init(
         accountId: String,
         auth: AuthTransport,
