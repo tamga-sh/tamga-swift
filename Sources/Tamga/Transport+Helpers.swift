@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
 /// `Transport`'s pure helpers: version sanitizing, path-segment encoding,
 /// retry eligibility and backoff timing.
 ///
@@ -101,6 +105,33 @@ extension Transport {
 }
 
 extension Transport {
+    /// Strips the request URL out of a transport error.
+    ///
+    /// `.queryParameter` authentication puts the credential in the query string,
+    /// and `URLError` and `NSError` both carry the failing URL -- query and all
+    /// -- in `userInfo`, where `String(describing:)`, `dump` and a crash report
+    /// will print it. The error is rebuilt without those keys, recursively
+    /// through `NSUnderlyingError`.
+    static func withoutRequestURL(_ error: any Error) -> any Error {
+        let nsError = error as NSError
+        let urlKeys: Set<String> = [
+            NSURLErrorFailingURLErrorKey, NSURLErrorFailingURLStringErrorKey, "NSErrorFailingURLKey",
+            "NSErrorFailingURLStringKey", "_NSURLErrorFailingURLSessionTaskErrorKey",
+            "_NSURLErrorRelatedURLSessionTaskErrorKey"
+        ]
+        var userInfo = nsError.userInfo.filter { !urlKeys.contains($0.key) }
+        if let underlying = userInfo[NSUnderlyingErrorKey] as? any Error {
+            userInfo[NSUnderlyingErrorKey] = withoutRequestURL(underlying)
+        }
+        if let description = userInfo[NSLocalizedDescriptionKey] as? String {
+            userInfo[NSLocalizedDescriptionKey] = description.replacingOccurrences(
+                of: #"\?[^\s"')]*"#, with: "", options: .regularExpression)
+        }
+        return NSError(domain: nsError.domain, code: nsError.code, userInfo: userInfo)
+    }
+}
+
+extension Transport {
     /// Which shape of route a request is for.
     ///
     /// One value rather than two independent flags, because the two properties are
@@ -144,5 +175,79 @@ extension Transport {
 
         /// Whether a request on this route carries the configured credential.
         var sendsCredential: Bool { self == .account }
+    }
+}
+
+extension Transport {
+    /// Converts a non-2xx response into a `TamgaError.api`.
+    ///
+    /// The body is untrusted input from the network. An unreadable body, a
+    /// non-JSON:API body, and an empty `errors` array all degrade to a
+    /// synthetic `UNKNOWN` code rather than throwing a decode failure that
+    /// would mask the real HTTP status.
+    func throwIfError(data: Data, response: HTTPURLResponse) throws {
+        guard !(200..<300).contains(response.statusCode) else { return }
+
+        let metadata = ResponseMetadata(response: response)
+        let entry = (try? JSONDecoder().decode(ErrorDocument.self, from: data))?.errors?.first
+
+        throw TamgaError.api(TamgaError.APIError(
+            code: entry?.code.flatMap { $0.isEmpty ? nil : $0 } ?? TamgaError.APIError.unknownCode,
+            httpStatus: response.statusCode,
+            detail: entry?.detail,
+            title: entry?.title,
+            id: entry?.id,
+            pointer: entry?.source?.pointer,
+            responseMetadata: metadata,
+            meta: entry?.meta ?? [:]
+        ))
+    }
+}
+
+// MARK: - Redaction
+
+/// Redacts the whole transport rather than relying on `AuthTransport`'s own
+/// redaction alone.
+///
+/// A parent struct with no description of its own is rendered by reflecting
+/// over its stored properties, so `Transport` would otherwise expose its
+/// `auth` field for `dump` to walk. Redacting at both levels means neither one
+/// has to be the only thing standing between a credential and a log line.
+extension Transport: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var description: String { "Transport(host: \(host), accountId: \(accountId), auth: <redacted>)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: []) }
+}
+
+// MARK: - Signed replies
+
+extension Transport {
+    /// A fresh nonce per request, set on `request`; the reply must echo it.
+    /// Retries after a 429 reuse it, which is sound: the 429 reply is never
+    /// verified or accepted, so no signed reply for this nonce exists before the
+    /// one that is. The body hashed later is `request.httpBody`: the bytes
+    /// that go on the wire, with no compression applied after.
+    func signedRequest(
+        for request: inout URLRequest, method: String, signResponse: Bool
+    ) -> (signing: ResponseSigning, info: SignedRequestInfo)? {
+        guard signResponse, let signing = responseSigning else { return nil }
+        let info = SignedRequestInfo(
+            method: method, url: request.url, nonce: nonceGenerator(), body: request.httpBody)
+        request.setValue(ResponseSignatureVerifier.acceptHeader(nonce: info.nonce),
+                         forHTTPHeaderField: "Tamga-Accept-Signature")
+        return (signing, info)
+    }
+
+    /// `require` covers 2xx replies only: the server guarantees a signature there
+    /// and nowhere else. An error reply that does carry signature headers is
+    /// still verified.
+    func verifySignature(
+        response: HTTPURLResponse, body: Data, signed: (signing: ResponseSigning, info: SignedRequestInfo)?
+    ) throws {
+        guard let signed else { return }
+        let isSuccess = (200..<300).contains(response.statusCode)
+        try ResponseSignatureVerifier.verify(
+            response: response, body: body, request: signed.info,
+            signing: isSuccess ? signed.signing : ResponseSigning(keySet: signed.signing.keySet))
     }
 }

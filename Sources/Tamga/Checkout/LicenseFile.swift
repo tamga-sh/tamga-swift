@@ -132,12 +132,12 @@ public struct LicenseFile: Sendable {
     ///   `.expired(_:)`, `.decryptionFailed(_:)`, `.unsupportedAlgorithm(_:)`
     ///   or `.offlineFileFormat(_:)` -- never a successfully-returned
     ///   unverified `License`.
-    public func verifyAndDecrypt(publicKey: Data, licenseKey: String) throws -> License {
-        try verifyWithClaims(
-            publicKey: publicKey,
-            licenseKey: licenseKey,
-            now: Int64(Date().timeIntervalSince1970)
-        ).license
+    public func verifyAndDecrypt(
+        publicKey: Data,
+        licenseKey: String,
+        options: LicenseVerifyOptions = LicenseVerifyOptions()
+    ) throws -> License {
+        try verifyWithClaims(publicKey: publicKey, licenseKey: licenseKey, options: options).license
     }
 
     /// How much clock skew is tolerated when checking `exp`.
@@ -161,8 +161,40 @@ public struct LicenseFile: Sendable {
         licenseKey: String,
         now: Int64
     ) throws -> (license: License, claims: LicenseFileClaims) {
+        let verified = try verifiedPayload(
+            publicKey: publicKey, licenseKey: licenseKey, now: now, options: LicenseVerifyOptions())
+        return (verified.license, verified.claims)
+    }
+
+    /// As above, with the caller's requirements and the raw verified payload.
+    /// The clock is `options.now`, or the system clock when that is `nil`.
+    public func verifyWithClaims(
+        publicKey: Data,
+        licenseKey: String,
+        options: LicenseVerifyOptions
+    ) throws -> VerifiedLicense {
+        try verifiedPayload(
+            publicKey: publicKey, licenseKey: licenseKey, now: options.resolvedNow, options: options)
+    }
+
+    /// The whole pipeline, in the order the contract fixes:
+    /// signature, encryption requirement, decrypt/decode, payload shape, key
+    /// compare, `exp`/`iat`, product/policy, licence state, entitlements.
+    /// Nothing decoded from the payload is observable before the signature has
+    /// passed, and steps one to five never put payload content in an error.
+    func verifiedPayload(
+        publicKey: Data,
+        licenseKey: String,
+        now: Int64,
+        options: LicenseVerifyOptions
+    ) throws -> VerifiedLicense {
         guard try verify(publicKey: publicKey) else {
             throw TamgaCheckoutError.signatureVerificationFailed
+        }
+
+        let isEncrypted = certificate.alg == "aes-256-gcm+ed25519+v2"
+        if options.requireEncrypted && !isEncrypted {
+            throw TamgaCheckoutError.encryptionRequired
         }
 
         guard let payloadBytes = Data(base64Encoded: certificate.enc) else {
@@ -199,14 +231,31 @@ public struct LicenseFile: Sendable {
             )
         }
 
-        // The signature proves the file is authentic. It does not prove it is
-        // still valid -- that is this check, and skipping it is what made v1
-        // files permanent.
-        if let exp = claims.exp, now - Self.clockSkewToleranceSeconds > exp {
-            throw TamgaCheckoutError.expired(exp)
+        // The server always signs `product_id` and `policy_id`. A file without
+        // them cannot be bound to anything, so it is refused rather than
+        // returned with the binding silently absent.
+        guard let attributes = payload.data.attributes,
+              attributes.productId != nil, attributes.policyId != nil else {
+            throw TamgaCheckoutError.offlineFileFormat(
+                "License file payload is missing the signed 'product_id' or 'policy_id'.")
         }
 
-        return (License.fromResource(payload.data), claims)
+        // A plain file carries the key in the clear, so nothing about the
+        // decrypt step tied it to the key the caller holds.
+        if !isEncrypted, !licenseKey.isEmpty, let signedKey = attributes.key,
+           !ConstantTime.equals(signedKey, licenseKey) {
+            throw TamgaCheckoutError.licenseKeyMismatch
+        }
+
+        let license = License.fromResource(payload.data)
+        // Step 6, before any time or state check: an expired or suspended file of
+        // ANOTHER product must say so, and must never reach a grace-period
+        // handler that keeps reading its signed limits.
+        try OfflineChecks.checkBinding(license, options: options)
+        try OfflineChecks.checkTimes(claims: claims, now: now,
+                                     requireExpiry: options.requireExpiry)
+        try OfflineChecks.checkState(license, claims: claims, now: now, options: options)
+        return VerifiedLicense(license: license, claims: claims, rawPayload: jsonBytes)
     }
 
     /// The signed claims, read **without** verifying the signature.

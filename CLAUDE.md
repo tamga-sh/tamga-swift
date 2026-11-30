@@ -96,7 +96,7 @@ a real P-256 point's raw coordinates is silently accepted by CryptoKit's own par
 `Ecdsa.swift`'s guard (backed by `DER.swift`'s minimal OID extractor) is what rejects it.
 
 **But this guard is not what stops a foreign-curve signature verifying, and the note here used to
-say it was.** Measured against the pinned swift-crypto 4.5.1, a key on a genuinely different curve
+say it was.** Measured against swift-crypto 4.5.1 (the floor is now 4.5.2, which computes `keySizeInBits` from the modulus bit length rather than its byte length -- see `RsaTests.shortModulusDoesNotReportAs2048Bits`), a key on a genuinely different curve
 is refused by BOTH branches on POINT VALIDITY before any OID is read — a real secp256k1 SPKI and a
 real secp256k1 bare point are each rejected because the coordinates do not satisfy P-256's curve
 equation (BoringSSL's `EC_KEY_check_key`, reached from both initializers). And `verify` is
@@ -288,8 +288,14 @@ specification covers the full set, including analytics/EE items that don't touch
   filter** — `filter[q]` is `%term%` ILIKE across `name`/`hostname`/`fingerprint`, truncated at
   200 chars; multi-value filters are comma-joined inside one value, because a repeated key
   silently collapses to its last occurrence.
-- **A machine resource carries no `license_id` and no `relationships`.** No serializer in the API
-  emits a relationships block. So nothing client-side can tell which licence a machine belongs to,
+- **A machine resource carries no `relationships`, and the server-issued `.machine` fixtures carry
+  no `license_id` or `policy_id` attributes.** The 2026-11 hardening contract (A2) says a machine
+  file's attributes include both, and `Machine` now models them (`licenseId`, `policyId`), but all
+  12 files in `Tests/TamgaTests/Fixtures/MachineFiles/` — real server output — lack them, so a
+  standalone machine-file verify does NOT require them (it would reject every real file) and the
+  pair helper `TamgaOffline.verifyLicenseAndMachine` fails closed when they are absent. No
+  serializer in the API emits a relationships block. So nothing client-side can tell which licence a
+  machine belongs to from a plain API resource,
   which is why `reactivateMachine`'s fingerprint lookup is licence-scoped in the query
   (`filter[license]`) and, since the API patch, prefers the `meta.machineId` a same-licence `409`
   carries, and why `Scope(fingerprint:)` is the only membership check available.
@@ -468,6 +474,43 @@ specification covers the full set, including analytics/EE items that don't touch
 - **The license-checkout Ed25519 signature covers the base64 *string bytes* of `enc`, not its
   decoded bytes.** This is the single most common implementation bug across every Tamga SDK. See
   the `// CRITICAL:` comment in `Sources/Tamga/Checkout/LicenseFile.swift`.
+
+## 2026-11 security hardening
+
+Contract: `../docs/plans/2026-11-30-security-hardening/` (`00-common-contract.md`, `tamga-swift.md`,
+`vectors/`). What it changed here, and the rules that must not be undone:
+
+- **Binding.** `License` carries `policyId`/`productId`/…/`entitlements`, `Machine` carries
+  `licenseId`/`policyId`/…; verified results expose `rawPayload`. A verified `.lic` must carry
+  `product_id` and `policy_id`. `LicenseVerifyOptions`/`MachineVerifyOptions` hold the policy; the
+  default is `enforceLicenseState: true`. Plain `.lic` ↔ licence key and plain `.machine` ↔
+  fingerprint are compared in constant time, always. `iat` > now + 60 s is `fileNotYetValid`.
+- **Order of checks** (`LicenseFile.verifiedPayload`): signature, encryption requirement, decrypt,
+  shape, key compare, **product/policy**, `exp`/`iat`, state, entitlements. Steps 1–6 never expose
+  the verified licence or claims; only file-`exp`, `licenseExpired` and `licenseSuspended` carry
+  them (revised 2026-12-01: product/policy used to come after the time checks). Entitlement codes
+  match byte for byte.
+- **Online.** `validateByKey(_:scope:)` sends a top-level `scope`. `TamgaClient(productId:)` pins
+  `scope.product`; `assertScope` flips a reply whose own licence contradicts the scope. Every
+  non-`VALID` activation verdict except `HEARTBEAT_NOT_STARTED` deletes the machine it created and
+  throws `activationRejected(code:detail:)`; a failed delete is `activationRollbackFailed` (carries
+  both). `reactivateMachine` never deletes a machine that predates the call. `assertScope` is
+  fail-closed: an absent `product_id`/`policy_id` under a scope is a mismatch. `quickValidate` is
+  flat and cannot be scope-checked: pinned clients use `validateById`.
+- **Signed replies** (`ResponseSigning.swift`): verified once, in `Transport`, for the three
+  validation routes only. The request body is serialised once (`OrderedJSON`, fixed member order,
+  never `Dictionary` iteration) and `request.httpBody` is both hashed and sent; a body means the
+  5-component reply with a `"content-digest";req` base line, no body means the 4-component form,
+  and the other is invalid. The request digest is recomputed, never read from the reply. The local
+  clock is never used (`created` vs the signed `meta.ts`, or the top-level `ts` when flat).
+- **Machine ids (TODO-MACH-IDS).** `licenseId`/`policyId` are required in `verifyLicenseAndMachine`
+  and whenever `expectedLicenseId`/`expectedPolicyIds` is set (absent is `.offlineFileFormat`); a
+  stand-alone verify tolerates their absence because the server-issued fixtures lack them. Tighten
+  when the fixtures are regenerated.
+- **Trust anchor.** A key set fetched at runtime is never a trust anchor for an app on a customer's
+  machine; docs and `listSigningKeys()` say so. Do not re-add "refresh the key set" advice.
+- **`TamgaCheckoutError` gained cases**, which breaks a consumer's exhaustive `switch`; this is why
+  the bump is the owner's call.
 
 ## Testing
 

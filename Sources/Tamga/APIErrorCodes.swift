@@ -62,12 +62,18 @@ public enum TamgaAPIErrorCode {
     /// the increment/decrement endpoints themselves, not by `validate`.
     public static let meterLimitExceeded = "METER_LIMIT_EXCEEDED"
 
-    // MARK: License-state authentication rejections (HTTP 401)
+    // MARK: License-state rejections (HTTP 401 on authentication, 422 on checkout)
 
-    /// The licence authenticated against is suspended.
+    /// A licence-key credential, or a policy with `encrypted = true`, asked for a
+    /// plain checkout file (`encrypt=false`). `422`. Vendor tokens may still
+    /// request plain files.
+    public static let encryptionRequired = "ENCRYPTION_REQUIRED"
+
+    /// The licence is suspended. `401` when it is the credential, `422` from a
+    /// licence or machine checkout.
     public static let licenseSuspended = "LICENSE_SUSPENDED"
 
-    /// The licence authenticated against has expired **and** its policy's
+    /// The licence has expired **and** its policy's
     /// `expiration_strategy` is `REVOKE_ACCESS`.
     ///
     /// Under `MAINTAIN_ACCESS`, `ALLOW_ACCESS` and `RESTRICT_ACCESS` an expired
@@ -199,6 +205,16 @@ public enum TamgaAPIErrorCode {
 // MARK: - Recognizing codes on a thrown error
 
 extension TamgaError {
+    /// `ENCRYPTION_REQUIRED`: ask again with `encrypt: true`.
+    public var isEncryptionRequired: Bool { apiCode == TamgaAPIErrorCode.encryptionRequired }
+
+    /// `LICENSE_SUSPENDED`, from a checkout (`422`) or as the credential (`401`).
+    public var isLicenseSuspended: Bool { apiCode == TamgaAPIErrorCode.licenseSuspended }
+
+    /// `LICENSE_EXPIRED` under `REVOKE_ACCESS`, from a checkout (`422`) or as
+    /// the credential (`401`).
+    public var isLicenseExpired: Bool { apiCode == TamgaAPIErrorCode.licenseExpired }
+
     /// Human-readable detail, when this is an `.api` error. Never match on it.
     public var apiDetail: String? {
         if case .api(let error) = self { return error.detail }

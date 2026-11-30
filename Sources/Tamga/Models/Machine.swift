@@ -65,6 +65,18 @@ public enum HeartbeatStatus: String, Equatable, Sendable {
 public struct Machine: Equatable, Sendable {
     /// The machine's unique ID.
     public let id: String
+    /// The id of the license this machine is activated against. A verified
+    /// `.machine` file signs it, which is what lets `verifyLicenseAndMachine`
+    /// refuse a machine file paired with another customer's `.lic`.
+    public let licenseId: String?
+    /// The id of the policy governing the machine's license.
+    public let policyId: String?
+    /// The id of the user that owns this machine, if any.
+    public let ownerId: String?
+    /// The id of the group this machine belongs to, if any.
+    public let groupId: String?
+    /// The id of the environment this machine is scoped to, if any.
+    public let environmentId: String?
     /// The machine's fingerprint identifier.
     public let fingerprint: String?
     /// The machine's display name.
@@ -128,8 +140,18 @@ public struct Machine: Equatable, Sendable {
         disk: Int64? = nil,
         nextHeartbeatAt: Date? = nil,
         created: Date? = nil,
-        updated: Date? = nil
+        updated: Date? = nil,
+        licenseId: String? = nil,
+        policyId: String? = nil,
+        ownerId: String? = nil,
+        groupId: String? = nil,
+        environmentId: String? = nil
     ) {
+        self.licenseId = licenseId
+        self.policyId = policyId
+        self.ownerId = ownerId
+        self.groupId = groupId
+        self.environmentId = environmentId
         self.id = id
         self.fingerprint = fingerprint
         self.name = name
@@ -169,7 +191,12 @@ public struct Machine: Equatable, Sendable {
             disk: attrs?.disk,
             nextHeartbeatAt: attrs?.nextHeartbeatAt,
             created: attrs?.created,
-            updated: attrs?.updated
+            updated: attrs?.updated,
+            licenseId: attrs?.licenseId,
+            policyId: attrs?.policyId,
+            ownerId: attrs?.ownerId,
+            groupId: attrs?.groupId,
+            environmentId: attrs?.environmentId
         )
     }
 }
@@ -196,6 +223,11 @@ struct MachineAttributes: Decodable {
     let nextHeartbeatAt: Date?
     let created: Date?
     let updated: Date?
+    let licenseId: String?
+    let policyId: String?
+    let ownerId: String?
+    let groupId: String?
+    let environmentId: String?
 
     // No explicit CodingKeys. This type used to declare snake_case ones, which
     // silently cancelled against the shared decoder's `.convertFromSnakeCase`

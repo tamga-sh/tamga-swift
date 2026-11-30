@@ -70,6 +70,29 @@ public enum TamgaError: Error, Sendable {
     /// on the error rather than rolled back.
     case activationValidationFailed(machine: Machine, underlying: any Error)
 
+    /// The activation's validation came back with a verdict other than `VALID`
+    /// (for example `SUSPENDED`, `EXPIRED` or `PRODUCT_SCOPE_MISMATCH`), so the
+    /// machine this call created was deleted again and no seat is held.
+    ///
+    /// The one exception is `HEARTBEAT_NOT_STARTED`: a machine created a moment
+    /// ago cannot have pinged yet, so that verdict keeps the machine and the call
+    /// returns as for `VALID`; start the heartbeat. The over-limit codes keep
+    /// their own `machineOverLimit` case.
+    case activationRejected(code: ValidationCode, detail: String?)
+
+    /// `ACTIVATION_ROLLBACK_FAILED`: the verdict was a rejection **and** deleting
+    /// the machine this call created failed. The machine still exists and holds a
+    /// seat: remove it with `deleteMachine(_:)`. Carries both failures.
+    case activationRollbackFailed(code: ValidationCode, detail: String?, rollbackError: any Error)
+
+    /// A validation reply carried signature headers that did not verify
+    /// (`RESPONSE_SIGNATURE_INVALID`). The reply is discarded and never cached.
+    case responseSignatureInvalid(reason: String)
+
+    /// `ResponseSigning.require` was set and the reply carried no signature
+    /// (`RESPONSE_SIGNATURE_MISSING`).
+    case responseSignatureMissing
+
     /// A decoded JSON:API error object plus the response it arrived with.
     public struct APIError: Equatable, Sendable {
         /// The code used when the body is absent, unreadable, or not JSON:API.
@@ -137,6 +160,17 @@ extension TamgaError: LocalizedError {
             return message
         case .machineOverLimit(let meta):
             return "Machine activation rolled back: over policy limit (\(meta.code.wireValue))."
+        case .activationRejected(let code, let detail):
+            return "Machine activation rejected: \(code.wireValue)"
+                + (detail.map { " (\($0))" } ?? "") + ". The machine was deleted again."
+        case .activationRollbackFailed(let code, let detail, let rollbackError):
+            return "ACTIVATION_ROLLBACK_FAILED: activation rejected with \(code.wireValue)"
+                + (detail.map { " (\($0))" } ?? "") + ", and deleting the machine FAILED (\(rollbackError)); "
+                + "it still exists and holds a seat."
+        case .responseSignatureInvalid(let reason):
+            return "RESPONSE_SIGNATURE_INVALID: \(reason)"
+        case .responseSignatureMissing:
+            return "RESPONSE_SIGNATURE_MISSING: the response carried no signature."
         case .activationValidationFailed(let machine, let underlying):
             return "Machine \(machine.id) was created, but validating the license failed: "
                 + "\(underlying). The machine still exists."
@@ -233,67 +267,6 @@ enum ErrorMetaScalar: Decodable {
         case .int(let value): return String(value)
         case .double(let value): return String(value)
         case .unsupported: return nil
-        }
-    }
-}
-
-/// Errors thrown by `Checkout/LicenseFile.swift`, `Checkout/MachineFile.swift`,
-/// and `Proof.swift`. Distinct from the (still-deferred) HTTP-facing
-/// `TamgaError` above -- these describe failures in parsing/verifying/
-/// decrypting an already-issued offline file or proof, not a live API call.
-public enum TamgaCheckoutError: Error, Equatable {
-    /// The PEM envelope or inner JSON is malformed.
-    case offlineFileFormat(String)
-    /// Signature verification failed -- the file may be forged or corrupted.
-    case signatureVerificationFailed
-    /// Decryption failed AFTER a successful signature check -- almost always
-    /// the wrong license key (license files) or the wrong license
-    /// key/fingerprint pair (machine files), occasionally payload
-    /// corruption. Kept distinct from `signatureVerificationFailed` so a
-    /// caller can react differently ("check your license key" vs. "this
-    /// file may be forged/tampered") -- unlike a network-facing oracle,
-    /// there's no adversary benefit to collapsing the two for a file the
-    /// user already has in hand.
-    case decryptionFailed(String)
-    /// The certificate's `alg` field, or a caller-supplied scheme, isn't
-    /// recognized.
-    case unsupportedAlgorithm(String)
-    /// The file's signature verified, but its signed `exp` claim has passed --
-    /// an authentic license file that has simply run out.
-    ///
-    /// Its own case on purpose: a caller that cannot tell "expired" from
-    /// "forged" either warns the user about tampering when their trial merely
-    /// ended, or treats a forgery as a renewal prompt. The associated value is
-    /// the `exp` claim, seconds since the Unix epoch.
-    case expired(Int64)
-    /// `RSA_2048_JWT_RS256` (or any other scheme never implemented for a
-    /// given file type) was requested explicitly.
-    case schemeNotSupported(String)
-    /// Client-side mirror of the server's `422 TTL_INVALID` **on the checkout
-    /// routes only** -- the artifact download's equivalent is spelled
-    /// `PRESIGN_TTL_INVALID` and is a different limit; see
-    /// `TamgaAPIErrorCode.presignTTLInvalid`. `ttl` must be
-    /// `> 0 && <= 31536000` (365 days).
-    case ttlInvalid(String)
-}
-
-extension TamgaCheckoutError: LocalizedError {
-    public var errorDescription: String? {
-        switch self {
-        case .offlineFileFormat(let message):
-            return message
-        case .signatureVerificationFailed:
-            return "Signature verification failed -- the file may be forged or corrupted."
-        case .decryptionFailed(let message):
-            return message
-        case .unsupportedAlgorithm(let message):
-            return message
-        case .expired(let exp):
-            return "License file expired at unix timestamp \(exp)."
-        case .schemeNotSupported(let message):
-            return message
-        case .ttlInvalid(let message):
-            return message
         }
     }
 }

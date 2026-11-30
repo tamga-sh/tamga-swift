@@ -263,7 +263,9 @@ struct TamgaClientTests {
         let request = await performer.request(at: 0)
         #expect(request?.httpMethod == "GET")
         #expect(request?.url?.query?.contains("ttl=3600") == true)
-        #expect(request?.url?.query?.contains("encrypt=false") == true)
+        // `mocked` authenticates with a licence key, whose holders the server
+        // refuses plain files, so encryption is the default there.
+        #expect(request?.url?.query?.contains("encrypt=true") == true)
         #expect(pem.hasPrefix("-----BEGIN LICENSE FILE-----"))
     }
 

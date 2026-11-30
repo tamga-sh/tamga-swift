@@ -90,6 +90,9 @@ extension TamgaClient {
         otp: String? = nil,
         maxRetries: Int = Transport.defaultMaxRetries,
         maxResponseBytes: Int = Transport.maxResponseBytes,
+        productId: String? = nil,
+        responseSigning: ResponseSigning? = nil,
+        nonce: (@Sendable () -> String)? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) -> TamgaClient {
         TamgaClient(
@@ -100,8 +103,11 @@ extension TamgaClient {
             maxRetries: maxRetries,
             performer: performer,
             maxResponseBytes: maxResponseBytes,
+            productId: productId,
+            responseSigning: responseSigning,
             jitterMilliseconds: { 0 },
-            now: now
+            now: now,
+            nonceGenerator: nonce
         )
     }
 }

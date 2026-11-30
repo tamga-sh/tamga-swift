@@ -81,6 +81,8 @@ public struct TamgaClient: Sendable {
 
     let transport: Transport
     let entitlementCache: EntitlementCache
+    /// The product this client is pinned to, if any. See `init(... productId:)`.
+    let productId: String?
 
     /// Creates a client.
     ///
@@ -108,6 +110,13 @@ public struct TamgaClient: Sendable {
     ///   - maxRetries: How many times a rate-limited request is retried. Zero
     ///     disables retrying.
     ///   - timeout: Per-request timeout.
+    ///   - productId: The product this app is. Fills `scope.product` of every
+    ///     validation and activation unless the call names one, and arms the
+    ///     client-side scope assertion: a reply for another product is reported
+    ///     `PRODUCT_SCOPE_MISMATCH` even from a server that dropped the scope.
+    ///     One account serves every product, so set it.
+    ///   - responseSigning: Ask for, and verify, signed validation replies with a
+    ///     key set compiled into your build. Set `require: true`.
     public init(
         accountId: String,
         auth: AuthTransport,
@@ -117,7 +126,9 @@ public struct TamgaClient: Sendable {
         origin: String? = nil,
         maxRetries: Int = TamgaClient.defaultMaxRetries,
         timeout: TimeInterval = TamgaClient.defaultTimeout,
-        maxResponseBytes: Int = TamgaClient.defaultMaxResponseBytes
+        maxResponseBytes: Int = TamgaClient.defaultMaxResponseBytes,
+        productId: String? = nil,
+        responseSigning: ResponseSigning? = nil
     ) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
@@ -137,7 +148,8 @@ public struct TamgaClient: Sendable {
                   otp: otp, origin: origin, maxRetries: maxRetries,
                   performer: URLSessionTransport(configuration: configuration,
                                                  maxResponseBytes: maxResponseBytes),
-                  maxResponseBytes: maxResponseBytes)
+                  maxResponseBytes: maxResponseBytes, productId: productId,
+                  responseSigning: responseSigning)
     }
 
     /// Creates a client over a caller-supplied request performer.
@@ -154,9 +166,13 @@ public struct TamgaClient: Sendable {
         maxRetries: Int = TamgaClient.defaultMaxRetries,
         performer: any HTTPRequestPerforming,
         maxResponseBytes: Int = TamgaClient.defaultMaxResponseBytes,
+        productId: String? = nil,
+        responseSigning: ResponseSigning? = nil,
         jitterMilliseconds: @escaping @Sendable () -> UInt64 = { UInt64.random(in: 0..<1000) },
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        nonceGenerator: (@Sendable () -> String)? = nil
     ) {
+        self.productId = productId
         self.transport = Transport(
             performer: performer,
             host: Self.normalizeHost(host),
@@ -168,6 +184,8 @@ public struct TamgaClient: Sendable {
             origin: origin,
             maxRetries: max(0, maxRetries),
             maxResponseBytes: maxResponseBytes,
+            responseSigning: responseSigning,
+            nonceGenerator: nonceGenerator ?? ResponseSignatureVerifier.randomNonce,
             jitterMilliseconds: jitterMilliseconds
         )
         self.entitlementCache = EntitlementCache(now: now)
@@ -193,33 +211,58 @@ public struct TamgaClient: Sendable {
 
     /// Validates a license by its raw key.
     ///
-    /// This endpoint takes no scope -- use `validateById` for scoped
-    /// validation.
-    public func validateByKey(_ key: String) async throws -> ValidationResult {
+    /// Pass a `Scope` to constrain the verdict (`product`, `policy`, `user`,
+    /// `environment`, `entitlements`, `fingerprint`; `version` and `checksum`
+    /// are never sent). It travels as a top-level `scope` member next to `key`.
+    /// A server that predates the member **drops it silently**, which is why
+    /// the client also checks the reply itself: see "Client-side scope
+    /// assertion" below.
+    ///
+    /// **Client-side scope assertion.** When the effective scope (the `scope`
+    /// argument, with the client's `productId` filling `product` if it is
+    /// unset) names a product or a policy, and the reply's licence carries a
+    /// `product_id` / `policy_id` that differs, the result is reported
+    /// `valid == false` with `PRODUCT_SCOPE_MISMATCH` / `POLICY_SCOPE_MISMATCH`
+    /// whatever the server said. One account serves every product, so without
+    /// this a key bought for product A validates in product B.
+    public func validateByKey(_ key: String, scope: Scope? = nil) async throws -> ValidationResult {
+        let effective = effectiveScope(scope)
         let data = try await transport.postJSON(
-            ["licenses", "actions", "validate-key"],
-            body: .object(["key": .string(key)])
-        )
-        return try Self.decodeValidation(data)
+            ["licenses", "actions", "validate-key"], body: nil,
+            rawBody: OrderedJSON.validateKeyBody(key: key, scope: effective), signResponse: true)
+        return Self.assertScope(try Self.decodeValidation(data), effective)
     }
 
     /// Validates a license by id, optionally constrained by a `Scope`.
+    ///
+    /// The scope assertion described on `validateByKey(_:scope:)` applies here
+    /// too, and the client's `productId` pin fills `scope.product`.
     public func validateById(
         _ licenseId: String,
         options: ValidateOptions = ValidateOptions()
     ) async throws -> ValidationResult {
+        let effective = effectiveScope(options.scope)
+        var merged = options
+        merged.scope = effective
         let data = try await transport.postJSON(
-            ["licenses", licenseId, "actions", "validate"],
-            body: options.requestBody
+            ["licenses", licenseId, "actions", "validate"], body: nil,
+            rawBody: OrderedJSON.validateBody(merged), signResponse: true
         )
-        return try Self.decodeValidation(data)
+        return Self.assertScope(try Self.decodeValidation(data), effective)
     }
 
-    /// Validates a license by id, returning only the verdict.
+    /// Validates a license by id, returning only the verdict. **Not product-bound:
+    /// use `validateById` when you have a product pin or any scope.**
     ///
     /// This is the one endpoint whose response is **flat**: there is no `data`
-    /// envelope and no license resource, just the four validation fields at the
-    /// top level.
+    /// envelope and no license resource, just `{ts, valid, detail, code}` at the
+    /// top level. That has two consequences. It takes no `scope`, so the
+    /// `productId` pin cannot be sent; and the reply carries no `product_id` or
+    /// `policy_id`, so the client-side scope assertion cannot run on it. A
+    /// client with `productId` set, or any caller that scopes validation, must
+    /// call `validateById(_:options:)` (the scoped POST) instead. This method
+    /// does not refuse to run for such a client; it is documented, not enforced.
+    /// A signed reply (`ResponseSigning`) is checked against the top-level `ts`.
     ///
     /// **This does touch the license.** Earlier revisions of this doc claimed
     /// the opposite. The route writes `last_validated_at` on every call, with
@@ -244,7 +287,8 @@ public struct TamgaClient: Sendable {
     ///   `Origin` and are unaffected. Checking in does not substitute; that
     ///   writes a different column.
     public func quickValidate(_ licenseId: String) async throws -> ValidationMeta {
-        let data = try await transport.getJSON(["licenses", licenseId, "actions", "validate"])
+        let data = try await transport.getJSON(
+            ["licenses", licenseId, "actions", "validate"], signResponse: true)
         return try Self.decode(ValidationMetaWire.self, from: data).flattened
     }
 
@@ -285,70 +329,17 @@ public struct TamgaClient: Sendable {
 
     private func checkOut(_ segments: [String], options: CheckOutOptions) async throws -> String {
         try options.validate()
+        let encrypt = options.resolvedEncrypt(usesLicenseKeyAuth: transport.usesLicenseKeyAuth)
         if options.usePost {
-            let data = try await transport.postJSON(segments, body: options.requestBody)
+            let data = try await transport.postJSON(segments, body: options.requestBody(encrypt: encrypt))
             let envelope = try Self.decode(DataEnvelope<CheckoutFileAttributes>.self, from: data)
             return envelope.data.attributes?.certificate ?? ""
         }
-        var query = [URLQueryItem(name: "encrypt", value: options.encrypt ? "true" : "false")]
+        var query = [URLQueryItem(name: "encrypt", value: encrypt ? "true" : "false")]
         if let ttl = options.ttl {
             query.append(URLQueryItem(name: "ttl", value: String(ttl)))
         }
         return try await transport.getText(segments, query: query)
-    }
-
-    // MARK: - Decoding helpers
-
-    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        do {
-            return try TamgaJSONCoding.decoder.decode(type, from: data)
-        } catch {
-            throw TamgaError.malformedResponse(
-                message: "Could not decode the server's response: \(error)", underlying: error)
-        }
-    }
-
-    static func decodeValidation(_ data: Data) throws -> ValidationResult {
-        let envelope = try decode(
-            DataMetaEnvelope<LicenseAttributes, ValidationMetaWire>.self, from: data)
-        let meta = envelope.meta?.flattened
-            ?? ValidationMeta(ts: nil, valid: false, detail: nil, code: .unknown(""))
-        return ValidationResult(license: License.fromResource(envelope.data), meta: meta)
-    }
-
-    /// The page size a request actually asks for.
-    ///
-    /// An unset or non-positive `limit` becomes `defaultPageSize` rather than
-    /// being omitted, and an over-large one is clamped to it. Both cases used to
-    /// truncate silently: omitting `limit` let the server apply its own default
-    /// of 25 while `synthesizeCursor` compared the returned count against a
-    /// different number, so a genuinely full page read as a short one and
-    /// pagination stopped after the first 25 rows.
-    static func effectiveLimit(_ options: ListOptions) -> Int {
-        options.limit > 0 ? min(options.limit, defaultPageSize) : defaultPageSize
-    }
-
-    static func pageQuery(_ options: ListOptions) -> [URLQueryItem] {
-        var query = [URLQueryItem(name: "limit", value: String(effectiveLimit(options)))]
-        if let after = options.after {
-            query.append(URLQueryItem(name: "page[after]", value: after))
-        }
-        return query
-    }
-
-    /// Derives the next cursor for a page.
-    ///
-    /// These endpoints return no cursor metadata or links, so the cursor is
-    /// synthesized: the last item's id, and only when the page came back full
-    /// against the page size actually requested. A short or empty page means
-    /// there is nothing further to fetch.
-    ///
-    /// Only valid where keyset pagination really works -- components, not
-    /// entitlements. See `listEntitlements`.
-    static func synthesizeCursor<A>(_ resources: [JSONAPIResource<A>],
-                                    options: ListOptions) -> String? {
-        guard resources.count >= effectiveLimit(options) else { return nil }
-        return resources.last?.id
     }
 }
 

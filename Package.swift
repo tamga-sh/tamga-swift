@@ -117,7 +117,12 @@ let package = Package(
                 // every other SDK in the fleet tests against. Copied in so the
                 // suite runs offline, and NOT generated here: a vector an SDK
                 // produced can only prove that SDK agrees with itself.
-                .copy("Fixtures/Fingerprint")
+                .copy("Fixtures/Fingerprint"),
+                // The cross-SDK golden vectors for signed validation responses
+                // and offline proofs v2, byte-identical to the copies in
+                // docs/plans/2026-11-30-security-hardening/vectors. Produced by
+                // that folder's gen_vectors.py, never by this repo.
+                .copy("Fixtures/Vectors")
             ]
         ),
     ] + objcTargets

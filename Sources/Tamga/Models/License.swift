@@ -10,11 +10,42 @@ import Foundation
 /// is simply `nil` or zero -- an offline file, for instance, carries no
 /// `status` or `machinesCount`.
 ///
-/// Relationship ids (product/policy/user/environment) are not modeled: this
-/// resource carries no `relationships` object server-side.
+/// The product, policy, owner, group and environment ids are flat attributes
+/// of the resource (`product_id`, `policy_id`, `owner_id`, `group_id`,
+/// `environment_id`), not `relationships`, and are modelled here. A verified
+/// `.lic` file always carries `productId` and `policyId` inside its signed
+/// payload; online responses may omit them, so they stay optional.
+///
+/// `description`, `debugDescription` and `dump` print `key` as `***`: a
+/// license key is a credential and must not land in a log line by accident.
 public struct License: Equatable, Sendable {
     /// The license's unique identifier.
     public let id: String
+    /// The id of the policy governing this license.
+    public let policyId: String?
+    /// The id of the product this license belongs to. The value an app compares
+    /// against its own product id so a licence for another product on the same
+    /// account is refused.
+    public let productId: String?
+    /// The id of the user that owns this license, if any.
+    public let ownerId: String?
+    /// The id of the group this license belongs to, if any.
+    public let groupId: String?
+    /// The id of the environment this license is scoped to, if any.
+    public let environmentId: String?
+    /// The core-count limit carried on the license.
+    public let maxCores: Int?
+    /// The memory limit carried on the license, in megabytes.
+    public let maxMemory: Int64?
+    /// The disk limit carried on the license, in megabytes.
+    public let maxDisk: Int64?
+    /// The process limit carried on the license.
+    public let maxProcesses: Int?
+    /// The entitlement codes, sorted ascending, as signed into a checkout
+    /// payload. `nil` when the file or response carries no such field (a file
+    /// an older server produced, or any ordinary licence JSON). Gate features on
+    /// this, never on an unsigned `included` block.
+    public let entitlements: [String]?
     /// The license key string.
     public let key: String?
     /// Whether the license has been manually suspended.
@@ -76,8 +107,28 @@ public struct License: Equatable, Sendable {
         isProtected: Bool = false,
         floating: Bool = false,
         strict: Bool = false,
-        encrypted: Bool = false
+        encrypted: Bool = false,
+        policyId: String? = nil,
+        productId: String? = nil,
+        ownerId: String? = nil,
+        groupId: String? = nil,
+        environmentId: String? = nil,
+        maxCores: Int? = nil,
+        maxMemory: Int64? = nil,
+        maxDisk: Int64? = nil,
+        maxProcesses: Int? = nil,
+        entitlements: [String]? = nil
     ) {
+        self.policyId = policyId
+        self.productId = productId
+        self.ownerId = ownerId
+        self.groupId = groupId
+        self.environmentId = environmentId
+        self.maxCores = maxCores
+        self.maxMemory = maxMemory
+        self.maxDisk = maxDisk
+        self.maxProcesses = maxProcesses
+        self.entitlements = entitlements
         self.id = id
         self.key = key
         self.suspended = suspended
@@ -126,7 +177,17 @@ public struct License: Equatable, Sendable {
             isProtected: attrs?.protected ?? false,
             floating: attrs?.floating ?? false,
             strict: attrs?.strict ?? false,
-            encrypted: attrs?.encrypted ?? false
+            encrypted: attrs?.encrypted ?? false,
+            policyId: attrs?.policyId,
+            productId: attrs?.productId,
+            ownerId: attrs?.ownerId,
+            groupId: attrs?.groupId,
+            environmentId: attrs?.environmentId,
+            maxCores: attrs?.maxCores,
+            maxMemory: attrs?.maxMemory,
+            maxDisk: attrs?.maxDisk,
+            maxProcesses: attrs?.maxProcesses,
+            entitlements: attrs?.entitlements
         )
     }
 }
@@ -157,4 +218,44 @@ struct LicenseAttributes: Decodable {
     let floating: Bool?
     let strict: Bool?
     let encrypted: Bool?
+    let policyId: String?
+    let productId: String?
+    let ownerId: String?
+    let groupId: String?
+    let environmentId: String?
+    let maxCores: Int?
+    let maxMemory: Int64?
+    let maxDisk: Int64?
+    let maxProcesses: Int?
+    let entitlements: [String]?
+}
+
+// MARK: - Redaction
+
+extension License: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    static let redactedKey = "***"
+
+    public var description: String {
+        "License(id: \(id), key: \(key == nil ? "nil" : Self.redactedKey), status: \(status ?? "nil"))"
+    }
+
+    public var debugDescription: String { description }
+
+    /// Every stored property, with `key` replaced, so `dump` stays useful
+    /// without printing the credential.
+    public var customMirror: Mirror {
+        Mirror(self, children: [
+            "id": id,
+            "key": key == nil ? "nil" : Self.redactedKey,
+            "policyId": policyId as Any,
+            "productId": productId as Any,
+            "status": status as Any,
+            "suspended": suspended,
+            "expiry": expiry as Any,
+            "metadata": metadata as Any,
+            "name": name as Any,
+            "scheme": scheme as Any,
+            "encrypted": encrypted
+        ], displayStyle: .struct)
+    }
 }

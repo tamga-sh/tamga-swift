@@ -28,7 +28,7 @@ struct LicenseFileTests {
 
         let file = try LicenseFile.parse(pem)
         let license = try file.verifyAndDecrypt(
-            publicKey: key.publicKey.rawRepresentation, licenseKey: "unused-for-plain"
+            publicKey: key.publicKey.rawRepresentation, licenseKey: "TAMGA-FULL-FIELDS"
         )
 
         #expect(license.expiry != nil)
@@ -50,7 +50,7 @@ struct LicenseFileTests {
 
         let file = try LicenseFile.parse(pem)
         let license = try file.verifyAndDecrypt(
-            publicKey: key.publicKey.rawRepresentation, licenseKey: "unused-for-plain"
+            publicKey: key.publicKey.rawRepresentation, licenseKey: "TAMGA-ABC-123"
         )
 
         #expect(license.id == "lic_123")

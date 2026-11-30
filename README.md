@@ -11,7 +11,11 @@ Two independent surfaces, either usable without the other:
 - **`LicenseFile`, `MachineFile` and `MachineProof`** verify `.lic`/`.machine` files and offline
   proofs with **no network access at all**, once your account's public key is embedded in the app.
 
-Runs on macOS 13+, iOS 16+ and Linux. 256 tests, with an 80% line-coverage gate in CI.
+Runs on macOS 13+, iOS 16+ and Linux, with an 80% line-coverage gate in CI.
+
+**Integrating for real?** Read [Secure integration checklist](#secure-integration-checklist) first.
+One Tamga account signs every product it owns with one key set, so a file or a server reply for
+product A verifies in product B unless your app says which product it is.
 
 ## Install
 
@@ -43,31 +47,41 @@ Requires a Swift 6.0 toolchain, macOS 13+ or iOS 16+.
 ## Quickstart
 
 Verify a license file that was checked out for a given license key. `parse` reads the PEM
-envelope, `verifyAndDecrypt` checks the Ed25519 signature, enforces the file's signed expiry, and
-decrypts the payload:
+envelope, `verifyAndDecrypt` checks the Ed25519 signature, decrypts the payload, and enforces the
+file's signed expiry **and** the licence's own state (a suspended or expired licence throws).
+Say which product you are, and refuse plain files:
 
 ```swift
 import Foundation
 import Tamga
 
-func activate(licenseFile pem: String, licenseKey: String, publicKey: Data) {
+func activate(licenseFile pem: String, licenseKey: String, publicKey: Data, productId: String) {
     do {
-        let license = try LicenseFile.parse(pem)
-            .verifyAndDecrypt(publicKey: publicKey, licenseKey: licenseKey)
-        print("Verified license \(license.id); suspended: \(license.suspended)")
+        let license = try LicenseFile.parse(pem).verifyAndDecrypt(
+            publicKey: publicKey,
+            licenseKey: licenseKey,
+            options: LicenseVerifyOptions(
+                expectedProductId: productId, requireEncrypted: true, requireExpiry: true)
+        )
+        print("Verified license \(license.id)")
+    } catch TamgaCheckoutError.licenseSuspended(let license, _) {
+        print("License \(license.id) is suspended")
+    } catch TamgaCheckoutError.licenseExpired(let license, _) {
+        print("License \(license.id) has expired")   // `license` still carries the signed limits
     } catch TamgaCheckoutError.expired(let exp) {
         print("License file expired at \(Date(timeIntervalSince1970: TimeInterval(exp)))")
     } catch TamgaCheckoutError.signatureVerificationFailed {
         print("Signature check failed — this file is forged or corrupted")
     } catch {
-        print("License file could not be read: \(error)")
+        print("License file could not be verified: \(error)")
     }
 }
 ```
 
 `publicKey` is your account's raw 32-byte Ed25519 public key, shipped inside your app. Every
 failure is a case of [`TamgaCheckoutError`](Sources/Tamga/Errors.swift); nothing here silently
-returns an unverified `License`.
+returns an unverified `License`. For a licence file **and** its machine file, prefer
+`TamgaOffline.verifyLicenseAndMachine` (see the checklist below).
 
 ## Release artifacts
 
@@ -130,8 +144,17 @@ let fingerprint = try TamgaFingerprint.compute([
     .init(label: "machine-id", value: machineId),
     .init(label: "disk", value: diskSerial)
 ])
-let machine = try await client.activateMachine(
-    licenseId: licenseId, options: .init(fingerprint: fingerprint))
+do {
+    let activation = try await client.activateMachine(
+        CreateMachineOptions(fingerprint: fingerprint, licenseId: licenseId))
+    print("activated \(activation.machine.id), verdict \(activation.meta.code.wireValue)")
+} catch let TamgaError.activationRejected(code, _) {
+    // Any verdict but VALID (suspended, expired, wrong product, ...): the machine this call
+    // created was deleted again. (HEARTBEAT_NOT_STARTED is not a rejection: the machine is kept.)
+    print("not activated: \(code.wireValue)")
+} catch let TamgaError.activationRollbackFailed(code, _, rollbackError) {
+    print("not activated: \(code.wireValue); deleting the machine failed too: \(rollbackError)")
+}
 ```
 
 The rule, identical in all eight SDKs:
@@ -235,12 +258,12 @@ Machine files are format v2, exactly as license files are: `alg` must end `+v2`,
 payload carries `meta` claims, and `exp` is enforced with the same 60-second tolerance. A file
 whose checkout carried no `ttl` has no `exp` and genuinely never expires.
 
-> **`fingerprint` binds an *encrypted* machine file, not a plain one.** It is HKDF `info`, so an
-> encrypted file issued for another machine fails to decrypt. A plain machine file is signed but
-> not encrypted, so the argument is unused on that path and the file is portable between machines
-> as far as this SDK is concerned. If you accept plain machine files, compare the returned
-> `machine.fingerprint` against your own — the SDK gives you the value but does not enforce the
-> match. This matches the rest of the Tamga SDK fleet.
+> **A plain machine file is bound to its machine by comparison.** An encrypted file is bound
+> because `fingerprint` is the HKDF `info`: issued for another machine, it fails to decrypt. A
+> plain file is signed but not encrypted, so the SDK compares the signed `fingerprint` with yours
+> and throws `TamgaCheckoutError.fingerprintMismatch` on a difference — without that, one plain
+> `.machine` file would work on every machine. Pass `MachineVerifyOptions(requireEncrypted: true)`
+> to refuse plain files altogether (the server hands plain files only to vendor tokens).
 
 To supply a trusted timestamp instead of the local clock, or to read `iat`/`jti`/`kid` back, use
 `verifyWithClaims(scheme:publicKey:licenseKey:fingerprint:now:)`:
@@ -277,7 +300,9 @@ func verify(pem: String, licenseKey: String, keys: [TamgaSigningKey], serverNow:
         }
     } catch let error as TamgaSigningKeyError {
         // `.unknownSigningKey(kid:available:)` — the file names a key this set does not
-        // hold. Refresh the key set; do NOT treat this as tampering.
+        // hold: it was signed by a key your build does not know. Do not treat that as
+        // proof of tampering, and do not fetch keys to "fix" it: ship a build that
+        // carries the new key. The key set is a trust anchor and must only grow in a release.
         print(error.localizedDescription)
     } catch TamgaCheckoutError.signatureVerificationFailed {
         // The key it names IS in the set, and the signature still fails.
@@ -291,12 +316,17 @@ the API publishes, not the decoded bytes — hex-encoded, so sixteen characters.
 `TamgaSigningKey.keyId(forPublicKey:)` computes it, and
 `TamgaSigningKey.ed25519(publicKey:)` builds a whole key record from a public key alone.
 
-**Where the key set comes from is up to you, and pinning is usually the right answer.**
-`TamgaClient.listSigningKeys()` fetches it, but that route needs the `account.read` permission and
-a license-key credential does not hold it — an embedded client gets `403`. Build the set from keys
-pinned into the app instead; an offline verifier that only works while it has a network is not
-offline. An empty result from the endpoint marks a pre-patch server: since the API patch every
-account publishes its active key from creation and existing accounts were backfilled.
+**The key set must be compiled into your build.** An application installed on a customer's
+machine or site verifies only against keys shipped inside it, and must never merge keys fetched at
+runtime into that set. A fetched set is only as trustworthy as the channel it arrived over: merging
+lets a rogue host, a TLS-intercepting proxy or an edited config inject the attacker's own key and
+sign any licence. Handle rotation by shipping the new public key in a release *before* the account
+rotates, and keep retired keys in the set.
+
+`TamgaClient.listSigningKeys()` exists for **vendor backends** (your own server, with an admin
+token, that you control) and tooling. It needs the `account.read` permission, which a license-key
+credential does not hold, so an embedded client gets `403` anyway. An empty result marks an account
+that has never rotated: pin the account's published key.
 
 **Machine files: Ed25519 only.** The server computes a machine file's `kid` from the account's
 Ed25519 key whatever scheme actually signed the file, so for an RSA- or ECDSA-signed machine file
@@ -307,8 +337,31 @@ are unaffected.
 
 ### Offline proofs
 
-An offline proof is a `meta.proof` string of the form `v1x0.<base64 signature>`, signed over a
-canonical JSON payload built from the account, machine and your own dataset:
+**Use v2.** `generateOfflineProof` returns `proofV2` (`meta.proof_v2`) next to `proof`. A v2 proof
+is an Ed25519 signature over a payload bound to the account, the machine, the licence and product,
+the moment it was issued, and a dataset you choose — put a fresh nonce of your own in it. Verify it
+with `MachineProof.verifyV2`; `maxAge` has no default, so "unlimited" is a decision you write down:
+
+```swift
+let verified = try MachineProof.verifyV2(
+    proof,
+    signingKeys: embeddedKeys,            // compiled into your build
+    expected: ProofV2Expectation(
+        accountId: accountId, machineId: machineId, fingerprint: fingerprint,
+        productId: myProductId, dataset: .object(["nonce": .string(nonce)])),
+    maxAge: .seconds(300),
+    now: trustedNow
+)
+```
+
+The signature is checked before anything is decoded; then the bindings, `license.suspended`
+(`.licenseSuspended`), an `iat` more than 60 seconds ahead (`.proofNotYetValid`), and the age
+(`.proofTooOld`). Generating a proof is gated on the caller's role, so a licence-key credential gets
+`403`: proofs are produced by your backend and verified wherever you need them.
+
+**The v1x0 proof is deprecated.** `meta.proof` is `v1x0.<base64 signature>` over a canonical JSON
+payload built from the account, machine and your own dataset. It carries no time and no licence or
+product binding, so a captured proof verifies for as long as the machine does:
 
 ```swift
 import Foundation
@@ -333,6 +386,104 @@ func verifyProof(
 
 The `dataset` you pass must be byte-identical in content to the one the proof was generated for;
 an altered dataset fails verification.
+
+## Secure integration checklist
+
+Each point closes a way a genuine Tamga file or reply is made to unlock something it was never
+issued for.
+
+1. **Embedded public key set.** Keys compiled into your build, never fetched at runtime
+   (`GET /signing-keys` needs `account.read`, which licence keys do not have).
+2. **`TamgaOffline.verifyLicenseAndMachine`** with `expectedProductId`, `requireEncrypted` and
+   `requireExpiry`, and a **trusted clock** in `now`. It also binds the machine file to the licence,
+   the policy and the fingerprint. A file checked out without a `ttl` expires with the licence, and a
+   perpetual licence's file never expires: pass a `ttl` at checkout and `requireExpiry` here for a
+   bounded offline period.
+3. **A product-pinned client:** `TamgaClient(productId:)` (or `scope.product`). Validation, activation
+   and the client-side scope assertion then treat a licence of another product — or a reply that does
+   not say which product it is — as `PRODUCT_SCOPE_MISMATCH`, even from a server that drops the scope.
+   Use `validateById`, never `quickValidate`: its reply is flat, carries no `product_id`, and cannot
+   be product-bound.
+4. **`ResponseSigning` with `require: true`**, so a validation reply cannot be forged or replayed.
+5. **Entitlements only from the signed `entitlements` / `metadata`**, never from `included`, which is
+   unsigned. A file from a server that predates the field throws `.entitlementsUnavailable`.
+6. **Offline proofs v2** with a verifier nonce in `dataset` and a `maxAge`.
+
+```swift
+import Foundation
+import Tamga
+
+// 1. Keys compiled into your build, never fetched at runtime. Keep retired keys
+//    in the list and ship a new key in a release *before* the account rotates.
+let embeddedKeys = [
+    TamgaSigningKey.ed25519(publicKey: "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=")
+]
+
+// The product this app is. One account signs every product with one key set,
+// so a file or reply for another product verifies unless you say which one you are.
+let myProductId = "01936f3e-0000-7000-8000-00000000d001"
+
+// 2. Offline: the licence file and its machine file, as a pair, with a trusted clock.
+func verifyOffline(
+    licenseFile: String, machineFile: String, licenseKey: String,
+    fingerprint: String, trustedNow: Int64
+) throws -> VerifiedLicenseAndMachine {
+    try TamgaOffline.verifyLicenseAndMachine(
+        licenseFile: licenseFile,
+        machineFile: machineFile,
+        credentials: OfflineCredentials(licenseKey: licenseKey, fingerprint: fingerprint),
+        signingKeys: embeddedKeys,
+        options: LicenseVerifyOptions(
+            expectedProductId: myProductId,
+            requireEncrypted: true,
+            requireExpiry: true,
+            requiredEntitlements: ["EXPORT"],   // 5. signed entitlements, never `included`
+            now: trustedNow
+        )
+    )
+}
+
+// 3 and 4. Online: a product-pinned client that insists on signed replies.
+func makeClient(accountId: String, licenseKey: String) -> TamgaClient {
+    TamgaClient(
+        accountId: accountId,
+        auth: .licenseKey(licenseKey),
+        productId: myProductId,
+        responseSigning: ResponseSigning(keySet: embeddedKeys, require: true)
+    )
+}
+
+func activate(_ client: TamgaClient, licenseId: String, fingerprint: String) async throws {
+    do {
+        let activation = try await client.activateMachine(
+            CreateMachineOptions(fingerprint: fingerprint, licenseId: licenseId))
+        print("activated machine \(activation.machine.id)")
+    } catch let TamgaError.activationRejected(code, _) {
+        // Any verdict but VALID (and HEARTBEAT_NOT_STARTED): the machine was deleted again.
+        print("not activated: \(code.wireValue)")
+    } catch let TamgaError.activationRollbackFailed(code, _, rollbackError) {
+        // Rejected, and deleting the machine failed too: it still holds a seat.
+        print("not activated: \(code.wireValue); delete it yourself: \(rollbackError)")
+    }
+}
+
+// 6. Offline proof v2: put a fresh nonce of your own in the dataset, and bound the age.
+func verifyProof(
+    _ proof: String, expectedNonce: String, machine: ProofV2Expectation, trustedNow: Int64
+) throws -> VerifiedProofV2 {
+    var expected = machine
+    expected.productId = myProductId
+    expected.dataset = .object(["nonce": .string(expectedNonce)])
+    return try MachineProof.verifyV2(
+        proof, signingKeys: embeddedKeys, expected: expected,
+        maxAge: .seconds(300), now: trustedNow)
+}
+```
+
+**Trust anchor.** A key set fetched at runtime is only trustworthy in a backend you control.
+An application on a customer's machine or site must verify only against keys compiled into its build and
+must never merge fetched keys into that set. Rotate by shipping the new key in a release *before* the
+account rotates, keeping retired keys in the set.
 
 ## Security notes
 
@@ -372,9 +523,38 @@ Every claim here names the code that implements it.
 - **Everything fails closed**: AEAD tag mismatch throws instead of returning plaintext
   (`Sources/Tamga/Crypto/AesGcm.swift::open`), and a malformed PEM envelope throws the documented
   format error instead of trapping (`Sources/Tamga/Checkout/PemEnvelope.swift::strip`).
-- **Offline proofs are always RSA-2048 PKCS#1 v1.5 / SHA-256** over recursively key-sorted
-  canonical JSON (`Sources/Tamga/Proof.swift::verify`,
-  `Sources/Tamga/CanonicalJson.swift::serialize`), independent of the license's scheme.
+- **v1x0 offline proofs are RSA-2048 PKCS#1 v1.5 / SHA-256** over recursively key-sorted canonical
+  JSON (`Sources/Tamga/Proof.swift::verify`, `Sources/Tamga/CanonicalJson.swift::serialize`),
+  independent of the license's scheme, and are deprecated: no time, no licence binding. **v2 proofs
+  are Ed25519** over the ASCII bytes of the payload segment, verified before the payload is decoded
+  (`Sources/Tamga/ProofV2.swift::verifyV2`).
+- **Plain files are bound by comparison.** A plain `.lic` is compared with the supplied licence key
+  and a plain `.machine` with the fingerprint, in constant time
+  (`Sources/Tamga/Checkout/VerifyOptions.swift::ConstantTime`); the licence's `suspended` and
+  `expiry` are enforced by default (`LicenseVerifyOptions.enforceLicenseState`), and an `iat` more
+  than 60 seconds ahead of the clock is refused as a clock-rollback signal.
+- **Validation replies can be signed** (`Sources/Tamga/ResponseSigning.swift`): Ed25519 over the
+  status, a recomputed `Content-Digest`, the request method and path, **the digest of the exact
+  request body bytes this SDK sent**, and the signature parameters. The body binding stops a relay
+  stripping `scope.fingerprint` or `scope.entitlements` from your request and forwarding the signed
+  `VALID` of the unscoped call. A request with a body must get the 5-component reply and a request
+  without one (`quickValidate`) the 4-component reply; the other form, including a downgrade, is
+  `RESPONSE_SIGNATURE_INVALID`. The request digest is recomputed locally, never read from the reply,
+  and the nonce is echoed back. `created` must be within 60 seconds of the signed `ts` (`meta.ts`, or
+  the top-level `ts` of the flat quick-validate reply); the local clock is not used. Verified
+  against all 11 cases of the shared vectors in `Tests/TamgaTests/Fixtures/Vectors/`. The `require`
+  setting covers 2xx replies only: an error reply is the usual typed error, but if it does carry
+  signature headers they are still checked.
+- **Offline check order** (`LicenseFile.verifiedPayload`): signature, encryption requirement,
+  decrypt, shape, key compare, **product and policy**, `exp`/`iat`, licence state, entitlements.
+  Product and policy come first so that an expired or suspended file of another product reports
+  `.productMismatch` and never reaches a grace-period handler that would keep reading its limits.
+  Entitlement codes match byte for byte: `"Pro"` is not `"pro"` (the online `scope.entitlements`
+  match is case-insensitive; do not rely on that offline).
+- **Secrets do not print.** `License`, `ValidationResult`, `TamgaClient` and every `AuthTransport`
+  render the credential redacted in `print`, `debugPrint` and `dump`, and a transport error drops the
+  failing URL, so a `.queryParameter` credential is not in it
+  (`Sources/Tamga/Transport+Helpers.swift::withoutRequestURL`).
 
 Full policy, including how to report a vulnerability: [SECURITY.md](SECURITY.md).
 
@@ -391,8 +571,8 @@ deliberate boundaries, not oversights.
   components is still yours. Turning them into one canonical string is not: see
   [Fingerprint canonicalisation](#fingerprint-canonicalisation).
 - **Embedding the account public key.** Rotation and key-id handling are no longer yours: pass a
-  `[TamgaSigningKey]` to the offline verifiers and they select the key the file names. See
-  [Key rotation](#key-rotation).
+  `[TamgaSigningKey]` compiled into your build to the offline verifiers and they select the key the
+  file names. See [Key rotation](#key-rotation) and the [trust anchor](#secure-integration-checklist) rule.
 - **Persistence.** Nothing is written to disk. Storing `.lic`/`.machine` files, deciding when to
   refresh them, and securing the license key in the keychain are yours. The only cache is the
   60-second in-memory entitlement cache, which does not survive a restart.
@@ -434,7 +614,10 @@ deliberate boundaries, not oversights.
 - **Policy limits are checked twice**, at machine creation and again at validation, and the
   policy's overage strategy decides which one refuses. `activateMachine` handles both: a
   create-time `422` throws `machineOverLimit` with nothing to roll back, and an overage-path
-  rejection deletes the row it created.
+  rejection deletes the row it created. Every other verdict than `VALID` (suspended, expired, a
+  product-scope mismatch, ...) deletes it too and throws `TamgaError.activationRejected` (or
+  `.activationRollbackFailed`, carrying both failures, if the delete failed). `HEARTBEAT_NOT_STARTED`
+  is the one exception: a machine created a moment ago cannot have pinged, so it is kept.
 - **The heartbeat window is `policy.heartbeat_duration`, and 600s is only the fallback** the
   server applies when the policy leaves that field null. `HeartbeatScheduler.window` and the
   `defaultInterval` derived from it are both computed against the 600s fallback, so on a policy

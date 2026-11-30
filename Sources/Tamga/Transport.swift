@@ -82,8 +82,8 @@ struct Transport: Sendable {
     ]
 
     private let performer: any HTTPRequestPerforming
-    private let host: String
-    private let accountId: String
+    let host: String
+    let accountId: String
     private let apiVersion: String
     private let otp: String?
     private let userAgent: String
@@ -91,6 +91,8 @@ struct Transport: Sendable {
     private let origin: String?
     private let maxRetries: Int
     private let maxResponseBytes: Int
+    let responseSigning: ResponseSigning?
+    let nonceGenerator: @Sendable () -> String
     /// Injected so retry backoff is deterministic under test. Returns the
     /// jitter to add, in milliseconds.
     private let jitterMilliseconds: @Sendable () -> UInt64
@@ -106,8 +108,12 @@ struct Transport: Sendable {
         origin: String? = nil,
         maxRetries: Int,
         maxResponseBytes: Int = Transport.maxResponseBytes,
+        responseSigning: ResponseSigning? = nil,
+        nonceGenerator: @escaping @Sendable () -> String = ResponseSignatureVerifier.randomNonce,
         jitterMilliseconds: @escaping @Sendable () -> UInt64 = { UInt64.random(in: 0..<1000) }
     ) {
+        self.responseSigning = responseSigning
+        self.nonceGenerator = nonceGenerator
         self.performer = performer
         self.host = host
         self.accountId = accountId
@@ -149,6 +155,15 @@ struct Transport: Sendable {
     /// the portal. Nothing stops a non-browser client sending any value it
     /// likes, this one included, so satisfying the gate here is a
     /// configuration step and not a claim to any browser's authority.
+    /// Whether the credential is a licence key, whose holders the server
+    /// refuses plain checkout files.
+    var usesLicenseKeyAuth: Bool {
+        switch auth {
+        case .licenseKey, .basicLicenseKey: return true
+        default: return false
+        }
+    }
+
     private var originHeader: String? {
         guard case .sessionCookie = auth else { return nil }
         return origin ?? Self.defaultPortalOrigin
@@ -156,9 +171,13 @@ struct Transport: Sendable {
 
     // MARK: - Requests
 
-    func getJSON(_ segments: [String], query: [URLQueryItem] = []) async throws -> Data {
+    /// - Parameter signResponse: ask for, and verify, a signed reply. Only the
+    ///   three validation routes set it, and only does anything when the client
+    ///   was configured with `ResponseSigning`.
+    func getJSON(_ segments: [String], query: [URLQueryItem] = [],
+                 signResponse: Bool = false) async throws -> Data {
         try await send(method: "GET", segments: segments, query: query, body: nil,
-                       accept: "application/vnd.api+json")
+                       accept: "application/vnd.api+json", signResponse: signResponse)
     }
 
     /// Performs a `GET` whose route answers `204 No Content` as a meaningful
@@ -187,9 +206,15 @@ struct Transport: Sendable {
                        accept: "application/json", scope: .publicRoot)
     }
 
-    func postJSON(_ segments: [String], body: JSONValue?) async throws -> Data {
+    ///
+    /// `rawBody` is a body this SDK already serialised. The signed validation
+    /// routes use it so the bytes hashed for the signature check are exactly the
+    /// bytes sent, in an order that does not depend on dictionary iteration.
+    func postJSON(_ segments: [String], body: JSONValue?, rawBody: Data? = nil,
+                  signResponse: Bool = false) async throws -> Data {
         try await send(method: "POST", segments: segments, query: [], body: body,
-                       accept: "application/vnd.api+json")
+                       rawBody: rawBody, accept: "application/vnd.api+json",
+                       signResponse: signResponse)
     }
 
     func patchJSON(_ segments: [String], body: JSONValue?) async throws -> Data {
@@ -209,19 +234,21 @@ struct Transport: Sendable {
     }
 
     private func send(method: String, segments: [String], query: [URLQueryItem],
-                      body: JSONValue?, accept: String,
-                      scope: RouteScope = .account) async throws -> Data {
+                      body: JSONValue?, rawBody: Data? = nil, accept: String,
+                      scope: RouteScope = .account, signResponse: Bool = false) async throws -> Data {
         try await sendWithStatus(method: method, segments: segments, query: query, body: body,
-                                 accept: accept, scope: scope).0
+                                 rawBody: rawBody, accept: accept, scope: scope,
+                                 signResponse: signResponse).0
     }
 
     private func sendWithStatus(method: String, segments: [String], query: [URLQueryItem],
-                                body: JSONValue?, accept: String,
-                                scope: RouteScope = .account) async throws -> (Data, Int) {
+                                body: JSONValue?, rawBody: Data? = nil, accept: String,
+                                scope: RouteScope = .account,
+                                signResponse: Bool = false) async throws -> (Data, Int) {
         let allSegments = scope == .account
             ? ["v1", "accounts", accountId] + segments
             : segments
-        let encodedBody: Data? = try body.map { value in
+        let encodedBody: Data? = try rawBody ?? body.map { value in
             do {
                 return try TamgaJSONCoding.encoder.encode(value)
             } catch {
@@ -231,15 +258,17 @@ struct Transport: Sendable {
         }
         let path = "/" + allSegments.joined(separator: "/")
         let retryable = Self.isRetryable(method: method, path: path)
-        let request = try buildRequest(method: method, segments: allSegments, query: query,
+        var request = try buildRequest(method: method, segments: allSegments, query: query,
                                        body: encodedBody, accept: accept,
                                        sendsCredential: scope.sendsCredential)
+        let signed = signedRequest(for: &request, method: method, signResponse: signResponse)
 
         var attempt = 0
         while true {
             let (data, response) = try await perform(request)
 
             if response.statusCode != 429 || !retryable || attempt >= maxRetries {
+                try verifySignature(response: response, body: data, signed: signed)
                 try throwIfError(data: data, response: response)
                 return (data, response.statusCode)
             }
@@ -272,7 +301,8 @@ struct Transport: Sendable {
         } catch let error as TamgaError {
             throw error
         } catch {
-            throw TamgaError.transport(message: "Request failed.", underlying: error)
+            throw TamgaError.transport(
+                message: "Request failed.", underlying: Self.withoutRequestURL(error))
         }
     }
 
@@ -341,43 +371,4 @@ struct Transport: Sendable {
         }
         return request
     }
-
-    /// Converts a non-2xx response into a `TamgaError.api`.
-    ///
-    /// The body is untrusted input from the network. An unreadable body, a
-    /// non-JSON:API body, and an empty `errors` array all degrade to a
-    /// synthetic `UNKNOWN` code rather than throwing a decode failure that
-    /// would mask the real HTTP status.
-    private func throwIfError(data: Data, response: HTTPURLResponse) throws {
-        guard !(200..<300).contains(response.statusCode) else { return }
-
-        let metadata = ResponseMetadata(response: response)
-        let entry = (try? JSONDecoder().decode(ErrorDocument.self, from: data))?.errors?.first
-
-        throw TamgaError.api(TamgaError.APIError(
-            code: entry?.code.flatMap { $0.isEmpty ? nil : $0 } ?? TamgaError.APIError.unknownCode,
-            httpStatus: response.statusCode,
-            detail: entry?.detail,
-            title: entry?.title,
-            id: entry?.id,
-            pointer: entry?.source?.pointer,
-            responseMetadata: metadata,
-            meta: entry?.meta ?? [:]
-        ))
-    }
-}
-
-// MARK: - Redaction
-
-/// Redacts the whole transport rather than relying on `AuthTransport`'s own
-/// redaction alone.
-///
-/// A parent struct with no description of its own is rendered by reflecting
-/// over its stored properties, so `Transport` would otherwise expose its
-/// `auth` field for `dump` to walk. Redacting at both levels means neither one
-/// has to be the only thing standing between a credential and a log line.
-extension Transport: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String { "Transport(host: \(host), accountId: \(accountId), auth: <redacted>)" }
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: []) }
 }

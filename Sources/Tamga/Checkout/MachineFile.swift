@@ -232,14 +232,12 @@ public struct MachineFile: Sendable {
     ///   `.schemeNotSupported(_:)` or `.offlineFileFormat(_:)` -- never a
     ///   successfully-returned unverified or expired `Machine`.
     public func verifyAndDecrypt(
-        scheme: LicenseScheme, publicKey: Data, licenseKey: String, fingerprint: String
+        scheme: LicenseScheme, publicKey: Data, licenseKey: String, fingerprint: String,
+        options: MachineVerifyOptions = MachineVerifyOptions()
     ) throws -> Machine {
         try verifyWithClaims(
-            scheme: scheme,
-            publicKey: publicKey,
-            licenseKey: licenseKey,
-            fingerprint: fingerprint,
-            now: Int64(Date().timeIntervalSince1970)
+            scheme: scheme, publicKey: publicKey, licenseKey: licenseKey,
+            fingerprint: fingerprint, options: options
         ).machine
     }
 
@@ -263,6 +261,36 @@ public struct MachineFile: Sendable {
         fingerprint: String,
         now: Int64
     ) throws -> (machine: Machine, claims: LicenseFileClaims) {
+        let verified = try verifiedPayload(
+            scheme: scheme, publicKey: publicKey,
+            credentials: OfflineCredentials(licenseKey: licenseKey, fingerprint: fingerprint),
+            options: MachineVerifyOptions(now: now))
+        return (verified.machine, verified.claims)
+    }
+
+    /// As above, with the caller's requirements and the raw verified payload.
+    /// The clock is `options.now`, or the system clock when that is `nil`.
+    public func verifyWithClaims(
+        scheme: LicenseScheme,
+        publicKey: Data,
+        licenseKey: String,
+        fingerprint: String,
+        options: MachineVerifyOptions
+    ) throws -> VerifiedMachine {
+        try verifiedPayload(
+            scheme: scheme, publicKey: publicKey,
+            credentials: OfflineCredentials(licenseKey: licenseKey, fingerprint: fingerprint),
+            options: options)
+    }
+
+    func verifiedPayload(
+        scheme: LicenseScheme,
+        publicKey: Data,
+        credentials: OfflineCredentials,
+        options: MachineVerifyOptions
+    ) throws -> VerifiedMachine {
+        let licenseKey = credentials.licenseKey
+        let fingerprint = credentials.fingerprint
         // Order is the security property here: validate `alg`, verify the
         // signature over the raw `enc` string, and only then interpret any
         // structure inside `enc`. Splitting, base64-decoding or decrypting
@@ -272,6 +300,10 @@ public struct MachineFile: Sendable {
 
         guard verifySignature(scheme: scheme, publicKey: publicKey) else {
             throw TamgaCheckoutError.signatureVerificationFailed
+        }
+
+        if options.requireEncrypted && algorithm.encoding != .aes256Gcm {
+            throw TamgaCheckoutError.encryptionRequired
         }
 
         let jsonBytes: Data
@@ -310,23 +342,13 @@ public struct MachineFile: Sendable {
             )
         }
 
-        // The signature proves the file is authentic. It does not prove it is
-        // still valid -- that is this check. A missing `exp` is legitimate and
-        // means the checkout carried no `ttl`; a present one is enforced.
-        if let exp = claims.exp, now - LicenseFile.clockSkewToleranceSeconds > exp {
-            throw TamgaCheckoutError.expired(exp)
-        }
-
-        return (Machine.fromResource(payload.data), claims)
+        try checkBinding(
+            payload.data, claims: claims, isPlain: algorithm.encoding == .base64,
+            credentials: credentials, options: options)
+        return VerifiedMachine(
+            machine: Machine.fromResource(payload.data), claims: claims, rawPayload: jsonBytes)
     }
 
-    /// The signed claims, read **without** verifying the signature.
-    ///
-    /// Diagnostic only. See `LicenseFile.unverifiedClaims(licenseKey:)` for
-    /// the full rationale -- this is the machine-file half of the same thing,
-    /// and the same rule applies: it is reached only once every key in a
-    /// caller-supplied key set has already failed, its output picks an error
-    /// label and nothing else, and no `Machine` is ever produced from it.
     func unverifiedClaims(
         algorithm: MachineFileAlgorithm, licenseKey: String, fingerprint: String
     ) -> LicenseFileClaims? {
