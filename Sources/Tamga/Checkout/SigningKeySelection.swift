@@ -172,6 +172,19 @@ extension LicenseFile {
         now: Int64,
         options: LicenseVerifyOptions = LicenseVerifyOptions()
     ) throws -> VerifiedLicenseFile {
+        var effective = options
+        effective.now = now
+        return try verifyWithClaims(
+            signingKeys: signingKeys, licenseKey: licenseKey, options: effective)
+    }
+
+    /// As above, with the clock taken from `options.now` (the system clock when
+    /// that is `nil`).
+    public func verifyWithClaims(
+        signingKeys: [TamgaSigningKey],
+        licenseKey: String,
+        options: LicenseVerifyOptions
+    ) throws -> VerifiedLicenseFile {
         try validateAlgorithm()
 
         let match = try SigningKeySelection.resolve(
@@ -183,7 +196,8 @@ extension LicenseFile {
         )
 
         let verified = try verifiedPayload(
-            publicKey: match.publicKey, licenseKey: licenseKey, now: now, options: options)
+            publicKey: match.publicKey, licenseKey: licenseKey,
+            now: options.resolvedNow, options: options)
         return VerifiedLicenseFile(
             license: verified.license, claims: verified.claims, key: match.key,
             rawPayload: verified.rawPayload)
@@ -197,12 +211,11 @@ extension LicenseFile {
     /// control by definition.
     public func verifyAndDecrypt(
         signingKeys: [TamgaSigningKey],
-        licenseKey: String
+        licenseKey: String,
+        options: LicenseVerifyOptions = LicenseVerifyOptions()
     ) throws -> License {
         try verifyWithClaims(
-            signingKeys: signingKeys,
-            licenseKey: licenseKey,
-            now: Int64(Date().timeIntervalSince1970)
+            signingKeys: signingKeys, licenseKey: licenseKey, options: options
         ).license
     }
 }
@@ -241,8 +254,21 @@ extension MachineFile {
         scheme: LicenseScheme,
         licenseKey: String,
         fingerprint: String,
-        now: Int64,
-        options: MachineVerifyOptions = MachineVerifyOptions()
+        now: Int64
+    ) throws -> VerifiedMachineFile {
+        try verifyWithClaims(
+            signingKeys: signingKeys, scheme: scheme, licenseKey: licenseKey,
+            fingerprint: fingerprint, options: MachineVerifyOptions(now: now))
+    }
+
+    /// As above, with the caller's requirements. The clock is `options.now`, or
+    /// the system clock when that is `nil`.
+    public func verifyWithClaims(
+        signingKeys: [TamgaSigningKey],
+        scheme: LicenseScheme,
+        licenseKey: String,
+        fingerprint: String,
+        options: MachineVerifyOptions
     ) throws -> VerifiedMachineFile {
         guard scheme == .ed25519Sign || scheme == .none else {
             throw TamgaSigningKeyError.keyIdNotApplicable(scheme: scheme.rawValue)
@@ -263,9 +289,7 @@ extension MachineFile {
         let verified = try verifiedPayload(
             scheme: scheme,
             publicKey: match.publicKey,
-            licenseKey: licenseKey,
-            fingerprint: fingerprint,
-            now: now,
+            credentials: OfflineCredentials(licenseKey: licenseKey, fingerprint: fingerprint),
             options: options
         )
         return VerifiedMachineFile(
@@ -280,14 +304,12 @@ extension MachineFile {
         signingKeys: [TamgaSigningKey],
         scheme: LicenseScheme,
         licenseKey: String,
-        fingerprint: String
+        fingerprint: String,
+        options: MachineVerifyOptions = MachineVerifyOptions()
     ) throws -> Machine {
         try verifyWithClaims(
-            signingKeys: signingKeys,
-            scheme: scheme,
-            licenseKey: licenseKey,
-            fingerprint: fingerprint,
-            now: Int64(Date().timeIntervalSince1970)
+            signingKeys: signingKeys, scheme: scheme, licenseKey: licenseKey,
+            fingerprint: fingerprint, options: options
         ).machine
     }
 }

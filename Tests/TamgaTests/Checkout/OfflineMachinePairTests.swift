@@ -12,14 +12,15 @@ struct OfflineMachinePairTests {
         license: SignedFileBuilder.License = .init(),
         machine: SignedFileBuilder.Machine = .init(),
         fingerprint: String = SignedFileBuilder.fingerprint,
-        options: LicenseVerifyOptions = .init(),
-        machineOptions: MachineVerifyOptions = .init()
+        options: LicenseVerifyOptions = .init()
     ) throws -> VerifiedLicenseAndMachine {
-        try TamgaOffline.verifyLicenseAndMachine(
+        var options = options
+        options.now = Self.now
+        return try TamgaOffline.verifyLicenseAndMachine(
             licenseFile: builder.licenseFile(license), machineFile: builder.machineFile(machine),
-            licenseKey: SignedFileBuilder.licenseKey, fingerprint: fingerprint,
-            signingKeys: [builder.signingKey], now: Self.now, options: options,
-            machineOptions: machineOptions)
+            credentials: OfflineCredentials(
+                licenseKey: SignedFileBuilder.licenseKey, fingerprint: fingerprint),
+            signingKeys: [builder.signingKey], options: options)
     }
 
     @Test("a verified machine file exposes the signed ids and the raw payload")
@@ -28,7 +29,7 @@ struct OfflineMachinePairTests {
         let verified = try MachineFile.parse(builder.machineFile(spec)).verifyWithClaims(
             signingKeys: [builder.signingKey], scheme: .ed25519Sign,
             licenseKey: SignedFileBuilder.licenseKey, fingerprint: SignedFileBuilder.fingerprint,
-            now: Self.now)
+            options: MachineVerifyOptions(now: Self.now))
         #expect(verified.machine.licenseId == CheckoutFixture.licenseId)
         #expect(verified.machine.policyId == CheckoutFixture.policyId)
         #expect(verified.rawPayload == builder.machineJSON(spec))
@@ -40,7 +41,7 @@ struct OfflineMachinePairTests {
             _ = try MachineFile.parse(builder.machineFile()).verifyWithClaims(
                 signingKeys: [builder.signingKey], scheme: .ed25519Sign,
                 licenseKey: SignedFileBuilder.licenseKey, fingerprint: "another-machine",
-                now: Self.now)
+                options: MachineVerifyOptions(now: Self.now))
         }
         #expect(error == .fingerprintMismatch)
     }
@@ -48,10 +49,12 @@ struct OfflineMachinePairTests {
     @Test("machine options: encryption, expiry, licence and policy pins")
     func machineOptions() throws {
         func verify(_ machine: SignedFileBuilder.Machine, _ options: MachineVerifyOptions) throws {
+            var options = options
+            options.now = Self.now
             _ = try MachineFile.parse(builder.machineFile(machine)).verifyWithClaims(
                 signingKeys: [builder.signingKey], scheme: .ed25519Sign,
                 licenseKey: SignedFileBuilder.licenseKey,
-                fingerprint: SignedFileBuilder.fingerprint, now: Self.now, options: options)
+                fingerprint: SignedFileBuilder.fingerprint, options: options)
         }
         func run(_ machine: SignedFileBuilder.Machine, _ options: MachineVerifyOptions) -> TamgaCheckoutError? {
             checkoutError { try verify(machine, options) }
@@ -75,7 +78,8 @@ struct OfflineMachinePairTests {
             _ = try MachineFile.parse(builder.machineFile(machine)).verifyWithClaims(
                 signingKeys: [builder.signingKey], scheme: .ed25519Sign,
                 licenseKey: SignedFileBuilder.licenseKey,
-                fingerprint: SignedFileBuilder.fingerprint, now: Self.now)
+                fingerprint: SignedFileBuilder.fingerprint,
+                options: MachineVerifyOptions(now: Self.now))
         }
         #expect(error == .fileNotYetValid(iat: Self.now + 600))
     }

@@ -32,6 +32,11 @@ public struct LicenseVerifyOptions: Equatable, Sendable {
     /// A missing code throws `.entitlementsMissing`; a file with no
     /// `entitlements` field at all throws `.entitlementsUnavailable`.
     public var requiredEntitlements: [String]?
+    /// The clock for every time check, as unix seconds. `nil` reads the system
+    /// clock, which an offline user controls: pass a server-supplied or
+    /// otherwise trusted time wherever you have one. An explicit `now:`
+    /// argument on a method takes precedence.
+    public var now: Int64?
 
     public init(
         expectedProductId: String? = nil,
@@ -39,8 +44,10 @@ public struct LicenseVerifyOptions: Equatable, Sendable {
         requireEncrypted: Bool = false,
         requireExpiry: Bool = false,
         enforceLicenseState: Bool = true,
-        requiredEntitlements: [String]? = nil
+        requiredEntitlements: [String]? = nil,
+        now: Int64? = nil
     ) {
+        self.now = now
         self.expectedProductId = expectedProductId
         self.expectedPolicyIds = expectedPolicyIds
         self.requireEncrypted = requireEncrypted
@@ -60,13 +67,17 @@ public struct MachineVerifyOptions: Equatable, Sendable {
     public var expectedLicenseId: String?
     /// The policies accepted (`.policyMismatch`).
     public var expectedPolicyIds: Set<String>?
+    /// The clock for every time check, as unix seconds; `nil` is the system clock.
+    public var now: Int64?
 
     public init(
         requireEncrypted: Bool = false,
         requireExpiry: Bool = false,
         expectedLicenseId: String? = nil,
-        expectedPolicyIds: Set<String>? = nil
+        expectedPolicyIds: Set<String>? = nil,
+        now: Int64? = nil
     ) {
+        self.now = now
         self.requireEncrypted = requireEncrypted
         self.requireExpiry = requireExpiry
         self.expectedLicenseId = expectedLicenseId
@@ -81,9 +92,9 @@ enum ConstantTime {
         let right = Array(rhs.utf8)
         var difference = left.count ^ right.count
         for index in 0..<max(left.count, right.count) {
-            let a = index < left.count ? Int(left[index]) : 0
-            let b = index < right.count ? Int(right[index]) : 0
-            difference |= a ^ b
+            let leftByte = index < left.count ? Int(left[index]) : 0
+            let rightByte = index < right.count ? Int(right[index]) : 0
+            difference |= leftByte ^ rightByte
         }
         return difference == 0
     }
@@ -141,5 +152,44 @@ enum OfflineChecks {
                 throw TamgaCheckoutError.entitlementsMissing(missing)
             }
         }
+    }
+}
+
+extension LicenseVerifyOptions {
+    var resolvedNow: Int64 { now ?? Int64(Date().timeIntervalSince1970) }
+}
+
+extension MachineVerifyOptions {
+    var resolvedNow: Int64 { now ?? Int64(Date().timeIntervalSince1970) }
+}
+
+/// A licence file that verified under a single public key.
+public struct VerifiedLicense: Sendable {
+    public let license: License
+    public let claims: LicenseFileClaims
+    /// The JSON the signature covers, byte for byte.
+    public let rawPayload: Data
+}
+
+/// A machine file that verified under a single public key.
+public struct VerifiedMachine: Sendable {
+    public let machine: Machine
+    public let claims: LicenseFileClaims
+    /// The JSON the signature covers, byte for byte.
+    public let rawPayload: Data
+}
+
+/// The two secrets an offline verification is bound to.
+public struct OfflineCredentials: Sendable {
+    /// The licence key: the AES key source for an encrypted file, and the value a
+    /// plain `.lic` is compared with.
+    public let licenseKey: String
+    /// This machine's fingerprint: the HKDF `info` for an encrypted machine file,
+    /// and the value a plain `.machine` is compared with.
+    public let fingerprint: String
+
+    public init(licenseKey: String, fingerprint: String) {
+        self.licenseKey = licenseKey
+        self.fingerprint = fingerprint
     }
 }

@@ -236,12 +236,8 @@ public struct MachineFile: Sendable {
         options: MachineVerifyOptions = MachineVerifyOptions()
     ) throws -> Machine {
         try verifyWithClaims(
-            scheme: scheme,
-            publicKey: publicKey,
-            licenseKey: licenseKey,
-            fingerprint: fingerprint,
-            now: Int64(Date().timeIntervalSince1970),
-            options: options
+            scheme: scheme, publicKey: publicKey, licenseKey: licenseKey,
+            fingerprint: fingerprint, options: options
         ).machine
     }
 
@@ -263,23 +259,38 @@ public struct MachineFile: Sendable {
         publicKey: Data,
         licenseKey: String,
         fingerprint: String,
-        now: Int64,
-        options: MachineVerifyOptions = MachineVerifyOptions()
+        now: Int64
     ) throws -> (machine: Machine, claims: LicenseFileClaims) {
         let verified = try verifiedPayload(
-            scheme: scheme, publicKey: publicKey, licenseKey: licenseKey,
-            fingerprint: fingerprint, now: now, options: options)
+            scheme: scheme, publicKey: publicKey,
+            credentials: OfflineCredentials(licenseKey: licenseKey, fingerprint: fingerprint),
+            options: MachineVerifyOptions(now: now))
         return (verified.machine, verified.claims)
+    }
+
+    /// As above, with the caller's requirements and the raw verified payload.
+    /// The clock is `options.now`, or the system clock when that is `nil`.
+    public func verifyWithClaims(
+        scheme: LicenseScheme,
+        publicKey: Data,
+        licenseKey: String,
+        fingerprint: String,
+        options: MachineVerifyOptions
+    ) throws -> VerifiedMachine {
+        try verifiedPayload(
+            scheme: scheme, publicKey: publicKey,
+            credentials: OfflineCredentials(licenseKey: licenseKey, fingerprint: fingerprint),
+            options: options)
     }
 
     func verifiedPayload(
         scheme: LicenseScheme,
         publicKey: Data,
-        licenseKey: String,
-        fingerprint: String,
-        now: Int64,
+        credentials: OfflineCredentials,
         options: MachineVerifyOptions
-    ) throws -> (machine: Machine, claims: LicenseFileClaims, rawPayload: Data) {
+    ) throws -> VerifiedMachine {
+        let licenseKey = credentials.licenseKey
+        let fingerprint = credentials.fingerprint
         // Order is the security property here: validate `alg`, verify the
         // signature over the raw `enc` string, and only then interpret any
         // structure inside `enc`. Splitting, base64-decoding or decrypting
@@ -331,29 +342,11 @@ public struct MachineFile: Sendable {
             )
         }
 
-        // A plain file's fingerprint is only a signed claim: nothing in the
-        // decrypt step ties it to this machine, so without this compare one
-        // plain `.machine` file works on every machine. An encrypted file is
-        // already bound, because the AES key is derived from the fingerprint.
-        let signed = payload.data.attributes
-        if algorithm.encoding == .base64, !fingerprint.isEmpty,
-           !ConstantTime.equals(signed?.fingerprint ?? "", fingerprint) {
-            throw TamgaCheckoutError.fingerprintMismatch
-        }
-
-        try OfflineChecks.checkTimes(claims: claims, now: now, requireExpiry: options.requireExpiry)
-
-        let machine = Machine.fromResource(payload.data)
-        if let expected = options.expectedLicenseId, machine.licenseId != expected {
-            throw TamgaCheckoutError.licenseMismatch(expected: expected, actual: machine.licenseId)
-        }
-        if let accepted = options.expectedPolicyIds {
-            guard let policy = machine.policyId, accepted.contains(policy) else {
-                throw TamgaCheckoutError.policyMismatch(
-                    expected: accepted.sorted(), actual: machine.policyId)
-            }
-        }
-        return (machine, claims, jsonBytes)
+        try checkBinding(
+            payload.data, claims: claims, isPlain: algorithm.encoding == .base64,
+            credentials: credentials, options: options)
+        return VerifiedMachine(
+            machine: Machine.fromResource(payload.data), claims: claims, rawPayload: jsonBytes)
     }
 
     func unverifiedClaims(

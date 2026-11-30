@@ -22,44 +22,41 @@ public enum TamgaOffline {
     ///   (`.fingerprintMismatch`);
     /// - both files encrypted, when `options.requireEncrypted` is set.
     ///
-    /// `options` (including the product pin) apply to the licence;
-    /// `machineOptions` to the machine file. The machine file's scheme is the
-    /// licence's own `scheme` (Ed25519 or none; the key-set path verifies
-    /// Ed25519 only).
+    /// `options` (the product pin, `requireEncrypted`, `requireExpiry`, the
+    /// clock) apply to the licence, and the last three to the machine file as
+    /// well. The machine file's scheme is the licence's own `scheme` (Ed25519 or
+    /// none; the key-set path verifies Ed25519 only).
     ///
     /// `signingKeys` must be keys compiled into the app: see
     /// `TamgaClient.listSigningKeys()` for why a fetched set is not a trust
     /// anchor on a customer's machine.
     ///
-    /// - Parameter now: unix seconds. Pass a trusted time, not necessarily the
-    ///   system clock, which an offline user controls.
+    /// Set `options.now` to a trusted time: the system clock is under an
+    /// offline user's control.
     public static func verifyLicenseAndMachine(
         licenseFile: String,
         machineFile: String,
-        licenseKey: String,
-        fingerprint: String,
+        credentials: OfflineCredentials,
         signingKeys: [TamgaSigningKey],
-        now: Int64,
-        options: LicenseVerifyOptions = LicenseVerifyOptions(),
-        machineOptions: MachineVerifyOptions = MachineVerifyOptions()
+        options: LicenseVerifyOptions = LicenseVerifyOptions()
     ) throws -> VerifiedLicenseAndMachine {
         // An empty fingerprint would switch the plain-file binding off.
-        guard !fingerprint.isEmpty else { throw TamgaCheckoutError.fingerprintMismatch }
+        guard !credentials.fingerprint.isEmpty else { throw TamgaCheckoutError.fingerprintMismatch }
 
         let license = try LicenseFile.parse(licenseFile).verifyWithClaims(
-            signingKeys: signingKeys, licenseKey: licenseKey, now: now, options: options)
+            signingKeys: signingKeys, licenseKey: credentials.licenseKey, options: options)
 
         guard let scheme = LicenseScheme(rawValue: license.license.scheme ?? "") else {
             throw TamgaCheckoutError.unsupportedAlgorithm(
                 "The license declares a signing scheme this SDK does not recognise.")
         }
 
-        var effective = machineOptions
-        effective.requireEncrypted = machineOptions.requireEncrypted || options.requireEncrypted
-        effective.expectedLicenseId = machineOptions.expectedLicenseId ?? license.license.id
         let machine = try MachineFile.parse(machineFile).verifyWithClaims(
-            signingKeys: signingKeys, scheme: scheme, licenseKey: licenseKey,
-            fingerprint: fingerprint, now: now, options: effective)
+            signingKeys: signingKeys, scheme: scheme, licenseKey: credentials.licenseKey,
+            fingerprint: credentials.fingerprint,
+            options: MachineVerifyOptions(
+                requireEncrypted: options.requireEncrypted, requireExpiry: options.requireExpiry,
+                expectedLicenseId: license.license.id, now: options.resolvedNow))
 
         guard machine.machine.licenseId == license.license.id else {
             throw TamgaCheckoutError.licenseMismatch(

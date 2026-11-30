@@ -137,12 +137,7 @@ public struct LicenseFile: Sendable {
         licenseKey: String,
         options: LicenseVerifyOptions = LicenseVerifyOptions()
     ) throws -> License {
-        try verifyWithClaims(
-            publicKey: publicKey,
-            licenseKey: licenseKey,
-            now: Int64(Date().timeIntervalSince1970),
-            options: options
-        ).license
+        try verifyWithClaims(publicKey: publicKey, licenseKey: licenseKey, options: options).license
     }
 
     /// How much clock skew is tolerated when checking `exp`.
@@ -164,12 +159,22 @@ public struct LicenseFile: Sendable {
     public func verifyWithClaims(
         publicKey: Data,
         licenseKey: String,
-        now: Int64,
-        options: LicenseVerifyOptions = LicenseVerifyOptions()
+        now: Int64
     ) throws -> (license: License, claims: LicenseFileClaims) {
         let verified = try verifiedPayload(
-            publicKey: publicKey, licenseKey: licenseKey, now: now, options: options)
+            publicKey: publicKey, licenseKey: licenseKey, now: now, options: LicenseVerifyOptions())
         return (verified.license, verified.claims)
+    }
+
+    /// As above, with the caller's requirements and the raw verified payload.
+    /// The clock is `options.now`, or the system clock when that is `nil`.
+    public func verifyWithClaims(
+        publicKey: Data,
+        licenseKey: String,
+        options: LicenseVerifyOptions
+    ) throws -> VerifiedLicense {
+        try verifiedPayload(
+            publicKey: publicKey, licenseKey: licenseKey, now: options.resolvedNow, options: options)
     }
 
     /// The whole pipeline, in the order the contract fixes:
@@ -182,7 +187,7 @@ public struct LicenseFile: Sendable {
         licenseKey: String,
         now: Int64,
         options: LicenseVerifyOptions
-    ) throws -> (license: License, claims: LicenseFileClaims, rawPayload: Data) {
+    ) throws -> VerifiedLicense {
         guard try verify(publicKey: publicKey) else {
             throw TamgaCheckoutError.signatureVerificationFailed
         }
@@ -247,7 +252,7 @@ public struct LicenseFile: Sendable {
 
         let license = License.fromResource(payload.data)
         try OfflineChecks.checkLicense(license, claims: claims, now: now, options: options)
-        return (license, claims, jsonBytes)
+        return VerifiedLicense(license: license, claims: claims, rawPayload: jsonBytes)
     }
 
     /// The signed claims, read **without** verifying the signature.
