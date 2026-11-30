@@ -28,7 +28,7 @@ struct MachineFileClaimsTests {
 
         let result = try MachineFile.parse(pem).verifyWithClaims(
             scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
-            licenseKey: "unused", fingerprint: "unused",
+            licenseKey: "unused", fingerprint: "fp-abc123",
             now: CheckoutFixture.machineFixtureIat
         )
 
@@ -55,7 +55,7 @@ struct MachineFileClaimsTests {
         for now in [CheckoutFixture.machineFixtureIat, CheckoutFixture.machineFixtureIat + 10_000_000_000] {
             let result = try file.verifyWithClaims(
                 scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
-                licenseKey: "unused", fingerprint: "unused", now: now
+                licenseKey: "unused", fingerprint: "fp-abc123", now: now
             )
             #expect(result.claims.exp == nil)
         }
@@ -74,7 +74,7 @@ struct MachineFileClaimsTests {
         func verify(at now: Int64) throws -> Machine {
             try file.verifyWithClaims(
                 scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
-                licenseKey: "unused", fingerprint: "unused", now: now
+                licenseKey: "unused", fingerprint: "fp-abc123", now: now
             ).machine
         }
 
@@ -102,7 +102,7 @@ struct MachineFileClaimsTests {
         #expect(throws: TamgaCheckoutError.self) {
             _ = try MachineFile.parse(pem).verifyAndDecrypt(
                 scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
-                licenseKey: "unused", fingerprint: "unused"
+                licenseKey: "unused", fingerprint: "fp-abc123"
             )
         }
     }
@@ -120,7 +120,7 @@ struct MachineFileClaimsTests {
         #expect(throws: TamgaCheckoutError.expired(exp)) {
             _ = try MachineFile.parse(pem).verifyAndDecrypt(
                 scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
-                licenseKey: "unused", fingerprint: "unused"
+                licenseKey: "unused", fingerprint: "fp-abc123"
             )
         }
     }

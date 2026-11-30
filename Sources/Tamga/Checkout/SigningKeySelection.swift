@@ -119,6 +119,10 @@ public struct VerifiedLicenseFile: Sendable {
     /// issued before the account's last rotation. Nothing is wrong with it,
     /// but whatever hands these out is due a fresh checkout.
     public let key: TamgaSigningKey
+    /// The decrypted (or base64-decoded) JSON the signature covers, byte for
+    /// byte. Read a signed field this SDK does not model yet from here rather
+    /// than waiting for a release.
+    public let rawPayload: Data
 }
 
 /// A machine file that verified, and the key it verified under. See
@@ -130,6 +134,8 @@ public struct VerifiedMachineFile: Sendable {
     public let claims: LicenseFileClaims
     /// The key the signature verified under.
     public let key: TamgaSigningKey
+    /// The decrypted (or base64-decoded) JSON the signature covers.
+    public let rawPayload: Data
 }
 
 // MARK: - License files
@@ -163,7 +169,8 @@ extension LicenseFile {
     public func verifyWithClaims(
         signingKeys: [TamgaSigningKey],
         licenseKey: String,
-        now: Int64
+        now: Int64,
+        options: LicenseVerifyOptions = LicenseVerifyOptions()
     ) throws -> VerifiedLicenseFile {
         try validateAlgorithm()
 
@@ -175,10 +182,11 @@ extension LicenseFile {
             unverifiedKeyId: { unverifiedClaims(licenseKey: licenseKey)?.kid }
         )
 
-        let verified = try verifyWithClaims(
-            publicKey: match.publicKey, licenseKey: licenseKey, now: now)
+        let verified = try verifiedPayload(
+            publicKey: match.publicKey, licenseKey: licenseKey, now: now, options: options)
         return VerifiedLicenseFile(
-            license: verified.license, claims: verified.claims, key: match.key)
+            license: verified.license, claims: verified.claims, key: match.key,
+            rawPayload: verified.rawPayload)
     }
 
     /// As `verifyWithClaims(signingKeys:licenseKey:now:)`, taking the current
@@ -233,7 +241,8 @@ extension MachineFile {
         scheme: LicenseScheme,
         licenseKey: String,
         fingerprint: String,
-        now: Int64
+        now: Int64,
+        options: MachineVerifyOptions = MachineVerifyOptions()
     ) throws -> VerifiedMachineFile {
         guard scheme == .ed25519Sign || scheme == .none else {
             throw TamgaSigningKeyError.keyIdNotApplicable(scheme: scheme.rawValue)
@@ -251,15 +260,17 @@ extension MachineFile {
             }
         )
 
-        let verified = try verifyWithClaims(
+        let verified = try verifiedPayload(
             scheme: scheme,
             publicKey: match.publicKey,
             licenseKey: licenseKey,
             fingerprint: fingerprint,
-            now: now
+            now: now,
+            options: options
         )
         return VerifiedMachineFile(
-            machine: verified.machine, claims: verified.claims, key: match.key)
+            machine: verified.machine, claims: verified.claims, key: match.key,
+            rawPayload: verified.rawPayload)
     }
 
     /// As `verifyWithClaims(signingKeys:scheme:licenseKey:fingerprint:now:)`,

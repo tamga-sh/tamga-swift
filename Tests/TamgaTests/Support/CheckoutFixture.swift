@@ -14,6 +14,10 @@ import Foundation
 /// parsing/dispatch/decrypt WIRING in `LicenseFile`/`MachineFile`, not to
 /// re-prove the primitives are individually correct.
 enum CheckoutFixture {
+    static let productId = "prod-1"
+    static let policyId = "pol-1"
+    static let licenseId = "lic_123"
+
     struct Certificate: Encodable {
         let enc: String
         let sig: String
@@ -131,11 +135,14 @@ enum CheckoutFixture {
     static func licensePayloadJSON(
         key: String = "TEST-LICENSE-KEY",
         suspended: Bool = false,
-        exp: Int64? = nil
+        exp: Int64? = nil,
+        productId: String = CheckoutFixture.productId,
+        policyId: String = CheckoutFixture.policyId
     ) -> Data {
         let expField = exp.map { ",\"exp\":\($0)" } ?? ""
         let json = """
-        {"data":{"id":"lic_123","type":"licenses","attributes":{"key":"\(key)","suspended":\(suspended)}},\
+        {"data":{"id":"lic_123","type":"licenses","attributes":{"key":"\(key)","suspended":\(suspended),\
+        "product_id":"\(productId)","policy_id":"\(policyId)"}},\
         "meta":{"iat":1767225600,"jti":"test-jti","kid":"test-kid"\(expField)}}
         """
         return Data(json.utf8)
@@ -149,7 +156,8 @@ enum CheckoutFixture {
         let json = """
         {"data":{"id":"lic_123","type":"licenses","attributes":{
           "key":"\(key)","suspended":false,
-          "expiry":"2027-01-01T00:00:00Z",
+          "product_id":"\(productId)","policy_id":"\(policyId)",
+          "expiry":"2099-01-01T00:00:00Z",
           "last_validated_at":"2026-08-01T12:00:00.500Z",
           "last_check_in_at":"2026-07-15T09:30:00Z",
           "metadata":{"seats":5,"tier":"pro","trial":false,"note":null}
@@ -168,12 +176,15 @@ enum CheckoutFixture {
     /// `ttl`, which the server genuinely allows.
     static func machinePayloadJSON(
         fingerprint: String = "fp-abc123",
-        exp: Int64? = nil
+        exp: Int64? = nil,
+        licenseId: String = CheckoutFixture.licenseId,
+        policyId: String = CheckoutFixture.policyId
     ) -> Data {
         let expField = exp.map { ",\"exp\":\($0)" } ?? ""
         let json = """
         {"data":{"id":"mach_123","type":"machines","attributes":{
-          "fingerprint":"\(fingerprint)","heartbeat_status":"NOT_STARTED"
+          "fingerprint":"\(fingerprint)","heartbeat_status":"NOT_STARTED",
+          "license_id":"\(licenseId)","policy_id":"\(policyId)"
         }},
         "meta":{"iat":\(machineFixtureIat),"jti":"test-machine-jti","kid":"test-machine-kid"\(expField)}}
         """

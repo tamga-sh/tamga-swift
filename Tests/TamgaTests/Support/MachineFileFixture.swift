@@ -203,6 +203,21 @@ extension TamgaCheckoutError {
         case .expired: return "expired"
         case .schemeNotSupported: return "schemeNotSupported"
         case .ttlInvalid: return "ttlInvalid"
+        case .productMismatch: return "productMismatch"
+        case .policyMismatch: return "policyMismatch"
+        case .licenseMismatch: return "licenseMismatch"
+        case .fingerprintMismatch: return "fingerprintMismatch"
+        case .licenseKeyMismatch: return "licenseKeyMismatch"
+        case .encryptionRequired: return "encryptionRequired"
+        case .expiryRequired: return "expiryRequired"
+        case .fileNotYetValid: return "fileNotYetValid"
+        case .licenseSuspended: return "licenseSuspended"
+        case .licenseExpired: return "licenseExpired"
+        case .entitlementsMissing: return "entitlementsMissing"
+        case .entitlementsUnavailable: return "entitlementsUnavailable"
+        case .proofTooOld: return "proofTooOld"
+        case .proofNotYetValid: return "proofNotYetValid"
+        case .proofBindingMismatch: return "proofBindingMismatch"
         }
     }
 }
@@ -217,11 +232,22 @@ extension MachineFileFixture {
         guard let scheme = licenseScheme, let publicKey else {
             throw FixtureError.malformed("fixture \(name) has no usable scheme or public key")
         }
-        return try MachineFile.parse(pem()).verifyWithClaims(
-            scheme: scheme, publicKey: publicKey,
-            licenseKey: licenseKey ?? "", fingerprint: fingerprint,
-            now: 0
-        ).claims
+        let file = try MachineFile.parse(pem())
+        do {
+            return try file.verifyWithClaims(
+                scheme: scheme, publicKey: publicKey,
+                licenseKey: licenseKey ?? "", fingerprint: fingerprint, now: 0
+            ).claims
+        } catch TamgaCheckoutError.fileNotYetValid {
+            // A file issued after the epoch trips the `iat` clock-rollback check
+            // at `now: 0`, and an expired fixture has an `exp` before its `iat`,
+            // so no single clock passes both gates. Read the claims directly:
+            // the signature of every fixture is verified by the tests that use
+            // this helper, which is not what the helper is for.
+            let algorithm = try file.validatedAlgorithm(scheme: scheme)
+            return try #require(file.unverifiedClaims(
+                algorithm: algorithm, licenseKey: licenseKey ?? "", fingerprint: fingerprint))
+        }
     }
 
     /// Bumps exactly one base64 character, leaving the string valid base64 and
