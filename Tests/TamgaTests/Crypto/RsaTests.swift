@@ -61,4 +61,33 @@ struct RsaTests {
         let signature = Data(repeating: 0, count: 256)
         #expect(!Rsa.verifyPkcs1(publicKeyDER: malformed, message: message, signature: signature))
     }
+
+    /// `Rsa.importPublicKey` enforces 2048 bits through the dependency's
+    /// `keySizeInBits`. swift-crypto before 4.5.2 derived that figure from the
+    /// modulus byte length, so a 2041-bit modulus padded into 256 bytes could
+    /// report 2048 and pass the guard. This pins the dependency floor that makes
+    /// the guard truthful.
+    @Test("a 2041-bit modulus is never reported as a 2048-bit key")
+    func shortModulusDoesNotReportAs2048Bits() {
+        var modulus = [UInt8](repeating: 0xAB, count: 256)
+        modulus[0] = 0x01
+        modulus[255] |= 0x01
+        let der = Self.pkcs1PublicKeyDER(modulus: modulus, exponent: [0x01, 0x00, 0x01])
+
+        let key = try? _RSA.Signing.PublicKey(derRepresentation: der)
+
+        #expect(key == nil || key?.keySizeInBits != Rsa.requiredKeySizeInBits)
+    }
+
+    private static func pkcs1PublicKeyDER(modulus: [UInt8], exponent: [UInt8]) -> Data {
+        func length(_ count: Int) -> [UInt8] {
+            count < 0x80 ? [UInt8(count)] : [0x82, UInt8(count >> 8), UInt8(count & 0xFF)]
+        }
+        func integer(_ bytes: [UInt8]) -> [UInt8] {
+            let body = (bytes.first.map { $0 & 0x80 != 0 } ?? false) ? [0x00] + bytes : bytes
+            return [0x02] + length(body.count) + body
+        }
+        let body = integer(modulus) + integer(exponent)
+        return Data([0x30] + length(body.count) + body)
+    }
 }

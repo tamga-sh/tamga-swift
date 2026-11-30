@@ -48,6 +48,9 @@ import PackageDescription
 // production with attacker-supplied bytes: `Rsa.importPublicKey` hands it whatever public key a
 // caller passes for machine-file and offline-proof verification, and a malformed key is precisely
 // what an attacker would supply. 4.5.1 is clean across the same probe.
+// 4.5.2 is the floor because earlier 4.x derived `keySizeInBits` from the modulus byte length, so a
+// 2041-bit modulus padded into 256 bytes reported 2048 and passed `Rsa.importPublicKey`'s guard
+// (see RsaTests.shortModulusDoesNotReportAs2048Bits).
 //
 // 4.0.0 also renamed `_CryptoExtras` to `CryptoExtras`, dropping the underscore, so the import
 // below is a supported module name rather than an SPI-flavoured one.
@@ -80,7 +83,7 @@ let package = Package(
         .library(name: "Tamga", targets: ["Tamga"]),
     ] + objcProducts,
     dependencies: [
-        .package(url: "https://github.com/apple/swift-crypto.git", from: "4.5.1"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "4.5.2"),
     ],
     targets: [
         .target(
