@@ -12,13 +12,15 @@ import Foundation
 /// it, the two are distinguishable. See
 /// `LicenseFile.verifyWithClaims(signingKeys:licenseKey:now:)`.
 ///
-/// **A key set does not have to come from the network.** `TamgaClient`'s
-/// `listSigningKeys()` is one source; the memberwise initializer and
-/// `ed25519(publicKey:)` are there so a caller can pin keys at build time,
-/// load them from a bundled file, or carry them over from a
-/// higher-privileged fetch. That matters more than it looks -- see the
-/// permission note on `TamgaClient.listSigningKeys()` -- and an offline
-/// verifier that can only work while it has a network is not offline.
+/// **The key set an application verifies against must be compiled into its
+/// build.** The memberwise initializer and `ed25519(publicKey:)` are there so a
+/// caller can embed keys as constants or a bundled resource. An app on a
+/// customer's machine must never merge keys fetched at runtime into that set --
+/// `TamgaClient.listSigningKeys()` is for vendor backends and tooling (see the
+/// trust-anchor rule on it): a fetched key lets a rogue host, a TLS-intercepting
+/// proxy or an edited config sign any licence. Rotation is handled by shipping
+/// the new public key in a release before the account rotates, and keeping
+/// retired keys in the set.
 public struct TamgaSigningKey: Equatable, Sendable {
     /// The `algorithm` value the server writes for every published key today.
     ///
@@ -81,9 +83,9 @@ public struct TamgaSigningKey: Equatable, Sendable {
 
     /// Creates a key record.
     ///
-    /// Public so a caller can supply keys from anywhere -- a pinned constant,
-    /// a bundled file, a fetch made with a credential that
-    /// `listSigningKeys()` needs and an embedded client does not have.
+    /// Public so a caller can embed keys in the build -- a constant or a bundled
+    /// file. Not a way to feed in keys the app fetched at runtime; see the
+    /// trust-anchor rule on `TamgaClient.listSigningKeys()`.
     public init(
         kid: String,
         algorithm: String = TamgaSigningKey.ed25519Algorithm,
@@ -163,7 +165,7 @@ public struct TamgaSigningKey: Equatable, Sendable {
     /// *derived* id of a mislabelled key we hold reports
     /// `TamgaCheckoutError.signatureVerificationFailed` ("the key it names is
     /// right here and the signature is still bad") or
-    /// `TamgaSigningKeyError.unknownSigningKey` ("fetch the key set again").
+    /// `TamgaSigningKeyError.unknownSigningKey` ("signed by a key this build does not carry").
     /// The rest of this SDK fleet matches the served id only and reports the
     /// served/computed disagreement as its own condition -- which is exactly
     /// what this property is. Measured, not assumed: narrowing the match to the
@@ -202,7 +204,8 @@ public struct TamgaSigningKey: Equatable, Sendable {
 /// do {
 ///     let license = try file.verifyAndDecrypt(signingKeys: keys, licenseKey: key)
 /// } catch let error as TamgaSigningKeyError {
-///     // The file is not verifiable with the keys I have -- refresh the set.
+///     // Signed by a key this build does not carry. Ship a build with that key;
+///     // do not fetch keys at runtime and trust them.
 /// } catch TamgaCheckoutError.signatureVerificationFailed {
 ///     // The key that signed it IS in the set, and it still does not verify.
 ///     // This one is forged or corrupted.
@@ -217,9 +220,8 @@ public enum TamgaSigningKeyError: Error, Equatable {
     /// account that had never rotated answered `{"data": []}`; the patched
     /// server publishes every account's key from creation and backfills
     /// existing accounts at startup, and refuses check-out with
-    /// `422 SIGNING_KEY_MISSING` rather than signing with nothing. Pin the
-    /// account's published key with `TamgaSigningKey.ed25519(publicKey:)`
-    /// when the route is not reachable under your credential.
+    /// `422 SIGNING_KEY_MISSING` rather than signing with nothing. Embed the
+    /// account's published key with `TamgaSigningKey.ed25519(publicKey:)`.
     ///
     /// The associated value lists the ids that were present but unusable.
     case noUsableSigningKey(available: [String])
@@ -228,11 +230,13 @@ public enum TamgaSigningKeyError: Error, Equatable {
     /// names a key the set does not contain.
     ///
     /// **This is the case that is not a forgery.** The file says which key
-    /// signed it, and that key is simply absent -- a set fetched before the
-    /// last rotation, a pinned key that has since been superseded, or a key an
+    /// signed it, and that key is simply absent -- a set embedded before the
+    /// last rotation, a key that has since been superseded, or a key an
     /// operator deleted outright (which is how a *compromised* key is retired,
-    /// and which does invalidate every legitimate file signed with it). Fetch
-    /// the key set again before treating the file as suspect.
+    /// and which does invalidate every legitimate file signed with it). Do not
+    /// fetch a key set at runtime to "fix" it in an application on a customer's
+    /// machine: that is the trust-anchor hole. A vendor backend may re-read its
+    /// own key set; an app ships a build that carries the new key.
     ///
     /// The `kid` is read from the file's payload **after** every known key has
     /// failed, and is used only to pick between this error and

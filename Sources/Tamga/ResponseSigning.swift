@@ -122,14 +122,20 @@ enum ResponseSignatureVerifier {
         .responseSignatureInvalid(reason: reason)
     }
 
-    private static func parse(signatureInput: String) -> (created: Int64, keyId: String, nonce: String)? {
+    private struct InputParts {
+        let created: Int64
+        let keyId: String
+        let nonce: String
+    }
+
+    private static func parse(signatureInput: String) -> InputParts? {
         guard let pattern = signatureInputPattern,
               let match = pattern.firstMatch(
                   in: signatureInput, range: NSRange(signatureInput.startIndex..., in: signatureInput)),
               let created = capture(1, of: match, in: signatureInput).flatMap({ Int64($0) }),
               let keyId = capture(2, of: match, in: signatureInput),
               let nonce = capture(3, of: match, in: signatureInput) else { return nil }
-        return (created, keyId, nonce)
+        return InputParts(created: created, keyId: keyId, nonce: nonce)
     }
 
     private static func decode(signature header: String) -> Data? {

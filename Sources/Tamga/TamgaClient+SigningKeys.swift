@@ -4,6 +4,17 @@ import Foundation
 extension TamgaClient {
     /// Reads `GET /v1/accounts/{accountId}/signing-keys`.
     ///
+    /// **Trust anchor rule -- read this before using the result to verify
+    /// anything.** A key set fetched at runtime is only trustworthy in a backend
+    /// you control. An application installed on a customer's machine or site
+    /// must verify only against keys compiled into its build, and must never
+    /// merge fetched keys into that set: merging lets a rogue host, a
+    /// TLS-intercepting proxy or an edited config inject the attacker's own key
+    /// and sign any licence. Handle rotation by shipping the new public key in a
+    /// release *before* rotating, and keep retired keys in the set. This method
+    /// is for vendor tooling and backends -- the place that holds an admin token
+    /// and decides which keys the apps it ships will trust.
+    ///
     /// Every key the account has held, current and retired, newest first
     /// (`ORDER BY created_at DESC, kid ASC` -- `signing_keys.rs:56-62`).
     /// Retired keys are included by design: a client holding a file signed
@@ -25,10 +36,10 @@ extension TamgaClient {
     /// resource under a permission it does hold, unlike `getPolicy(_:)` and
     /// `getLicensePolicy(_:)`.
     ///
-    /// That is not fatal to key rotation, because a key set does not have to
-    /// arrive over the wire: build `TamgaSigningKey.ed25519(publicKey:)` values
-    /// from keys pinned into the app, or fetched by a build step or a server of
-    /// your own using an admin token, and pass those to
+    /// That is not fatal to key rotation, because a key set must not arrive over
+    /// the wire at the app: build `TamgaSigningKey.ed25519(publicKey:)` values
+    /// from keys compiled into the build -- obtained, if you like, by a build
+    /// step or a server of your own using an admin token -- and pass those to
     /// `LicenseFile.verifyWithClaims(signingKeys:licenseKey:now:)`. An offline
     /// verifier that only works while it has a network is not offline.
     ///

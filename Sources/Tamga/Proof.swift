@@ -92,6 +92,10 @@ public struct MachineProof: Sendable {
     /// Verifies this proof's RSA-2048 PKCS#1 v1.5/SHA-256 signature against
     /// the reconstructed canonical payload. Fails closed (returns `false`)
     /// on any mismatch, including a `dataset` that was altered post-signing.
+    /// - Important: **Deprecated.** A `v1x0.` proof carries no time and no
+    ///   licence or product binding, so a captured proof verifies for as long as
+    ///   the machine's fingerprint and dataset do. Use `generateOfflineProof`'s
+    ///   `proofV2` with `MachineProof.verifyV2(_:signingKeys:expected:maxAge:now:)`.
     public func verify(
         publicKeyDER: Data, accountId: String, machineId: String, fingerprint: String, dataset: JSONValue
     ) -> Bool {

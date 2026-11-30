@@ -9,11 +9,17 @@ struct ResponseSigningTests {
         try VectorFixture.decode(ResponseSignatureVectors.self, "response-signature")
     }
 
+    struct Outcome {
+        let result: ValidationResult?
+        let error: TamgaError?
+        let performer: MockPerformer
+    }
+
     /// Runs one vector case through a real `TamgaClient` and the mock transport.
     private func run(
         _ testCase: ResponseSignatureVectors.Case, vectors: ResponseSignatureVectors,
         keys: [String]? = nil, require: Bool = true
-    ) async throws -> (result: ValidationResult?, error: TamgaError?, performer: MockPerformer) {
+    ) async throws -> Outcome {
         let segments = testCase.request.path.split(separator: "/").map(String.init)
         let performer = MockPerformer()
         await performer.enqueue(
@@ -30,9 +36,9 @@ struct ResponseSigningTests {
             let result = segments.last == "validate-key"
                 ? try await client.validateByKey("K")
                 : try await client.validateById(segments[4])
-            return (result, nil, performer)
+            return Outcome(result: result, error: nil, performer: performer)
         } catch let error as TamgaError {
-            return (nil, error, performer)
+            return Outcome(result: nil, error: error, performer: performer)
         }
     }
 

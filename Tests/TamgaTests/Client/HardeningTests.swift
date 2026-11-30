@@ -139,10 +139,11 @@ struct HardeningTests {
         } catch let error as TamgaError {
             thrown = error
         }
-        var deletes = 0
-        for index in 0..<(await performer.requestCount) where await performer.request(at: index)?.httpMethod == "DELETE" {
-            deletes += 1
+        var methods: [String] = []
+        for index in 0..<(await performer.requestCount) {
+            methods.append(await performer.request(at: index)?.httpMethod ?? "")
         }
+        let deletes = methods.filter { $0 == "DELETE" }.count
         return (thrown, deletes)
     }
 
@@ -283,7 +284,7 @@ struct HardeningTests {
     @Test("ENCRYPTION_REQUIRED, LICENSE_SUSPENDED and LICENSE_EXPIRED 422s parse into typed accessors")
     func newServerCodes() async throws {
         for (code, check) in [
-            (TamgaAPIErrorCode.encryptionRequired, { (e: TamgaError) in e.isEncryptionRequired }),
+            (TamgaAPIErrorCode.encryptionRequired, { (error: TamgaError) in error.isEncryptionRequired }),
             (TamgaAPIErrorCode.licenseSuspended, { $0.isLicenseSuspended }),
             (TamgaAPIErrorCode.licenseExpired, { $0.isLicenseExpired })
         ] {

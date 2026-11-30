@@ -98,8 +98,8 @@ struct SecretRedactionTests {
     }
 
     @Test("withoutRequestURL strips nested failing URLs and keeps domain and code")
-    func stripperKeepsTheCause() {
-        let url = URL(string: "https://x.test/p?token=\(Self.secret)")!
+    func stripperKeepsTheCause() throws {
+        let url = try #require(URL(string: "https://x.test/p?token=\(Self.secret)"))
         let nested = NSError(domain: "inner", code: 7, userInfo: [NSURLErrorFailingURLErrorKey: url])
         let outer = NSError(domain: "outer", code: 9, userInfo: [
             NSUnderlyingErrorKey: nested, NSURLErrorFailingURLStringErrorKey: url.absoluteString,

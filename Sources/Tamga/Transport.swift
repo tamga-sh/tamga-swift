@@ -82,8 +82,8 @@ struct Transport: Sendable {
     ]
 
     private let performer: any HTTPRequestPerforming
-    private let host: String
-    private let accountId: String
+    let host: String
+    let accountId: String
     private let apiVersion: String
     private let otp: String?
     private let userAgent: String
@@ -379,43 +379,4 @@ struct Transport: Sendable {
         }
         return request
     }
-
-    /// Converts a non-2xx response into a `TamgaError.api`.
-    ///
-    /// The body is untrusted input from the network. An unreadable body, a
-    /// non-JSON:API body, and an empty `errors` array all degrade to a
-    /// synthetic `UNKNOWN` code rather than throwing a decode failure that
-    /// would mask the real HTTP status.
-    private func throwIfError(data: Data, response: HTTPURLResponse) throws {
-        guard !(200..<300).contains(response.statusCode) else { return }
-
-        let metadata = ResponseMetadata(response: response)
-        let entry = (try? JSONDecoder().decode(ErrorDocument.self, from: data))?.errors?.first
-
-        throw TamgaError.api(TamgaError.APIError(
-            code: entry?.code.flatMap { $0.isEmpty ? nil : $0 } ?? TamgaError.APIError.unknownCode,
-            httpStatus: response.statusCode,
-            detail: entry?.detail,
-            title: entry?.title,
-            id: entry?.id,
-            pointer: entry?.source?.pointer,
-            responseMetadata: metadata,
-            meta: entry?.meta ?? [:]
-        ))
-    }
-}
-
-// MARK: - Redaction
-
-/// Redacts the whole transport rather than relying on `AuthTransport`'s own
-/// redaction alone.
-///
-/// A parent struct with no description of its own is rendered by reflecting
-/// over its stored properties, so `Transport` would otherwise expose its
-/// `auth` field for `dump` to walk. Redacting at both levels means neither one
-/// has to be the only thing standing between a credential and a log line.
-extension Transport: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String { "Transport(host: \(host), accountId: \(accountId), auth: <redacted>)" }
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: []) }
 }
