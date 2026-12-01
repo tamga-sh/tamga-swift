@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/tamga-sh/tamga-swift/compare/v1.4.0...v1.5.0) (2026-12-01)
+
+
+### Features
+
+* **checkout:** require license_id and policy_id on every verified machine file ([#43](https://github.com/tamga-sh/tamga-swift/issues/43)) ([8076ca9](https://github.com/tamga-sh/tamga-swift/commit/8076ca958e223e98d5c071583e35dfc6d394ecc2))
+
 ## [1.4.0](https://github.com/tamga-sh/tamga-swift/compare/v1.3.4...v1.4.0) (2026-11-30)
 
 
