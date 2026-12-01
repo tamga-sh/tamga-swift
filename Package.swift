@@ -83,7 +83,7 @@ let package = Package(
         .library(name: "Tamga", targets: ["Tamga"]),
     ] + objcProducts,
     dependencies: [
-        .package(url: "https://github.com/apple/swift-crypto.git", from: "4.5.2"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
     ],
     targets: [
         .target(
