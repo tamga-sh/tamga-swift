@@ -251,3 +251,73 @@ struct HardeningTests {
         #expect(older.proofV2 == nil)
     }
 }
+
+/// Server error mapping keys on the error `code`, never on the HTTP status.
+@Suite("Server error mapping by code")
+struct ErrorCodeMappingTests {
+    private func apiError(
+        status: Int, code: String, signing: ResponseSigning? = nil, call: (TamgaClient) async throws -> Void
+    ) async -> TamgaError? {
+        let performer = MockPerformer()
+        await performer.enqueue(status: status, body: "{\"errors\":[{\"code\":\"\(code)\",\"detail\":\"d\"}]}")
+        do {
+            try await call(TamgaClient.mocked(performer, responseSigning: signing))
+            return nil
+        } catch let error as TamgaError {
+            return error
+        } catch {
+            return nil
+        }
+    }
+
+    @Test("LICENSE_SUSPENDED and LICENSE_EXPIRED map to the same typed error at 401 and at 422")
+    func licenseStateCodesIgnoreTheStatus() async {
+        for status in [401, 422] {
+            let suspended = await apiError(status: status, code: "LICENSE_SUSPENDED") {
+                _ = try await $0.validateById("lic-1")
+            }
+            let expired = await apiError(status: status, code: "LICENSE_EXPIRED") {
+                _ = try await $0.validateByKey("K")
+            }
+            #expect(suspended?.isLicenseSuspended == true && suspended?.httpStatus == status, "\(status)")
+            #expect(expired?.isLicenseExpired == true && expired?.httpStatus == status, "\(status)")
+            #expect(suspended?.isLicenseAuthenticationRejected == true)
+        }
+    }
+
+    @Test("BODY_INVALID is a 422 for a rejected validate-key body, and maps by its code")
+    func bodyInvalid() async {
+        for status in [422, 400] {
+            let error = await apiError(status: status, code: "BODY_INVALID") {
+                _ = try await $0.validateByKey("K", scope: Scope(product: "p"))
+            }
+            #expect(error?.apiCode == TamgaAPIErrorCode.bodyInvalid, "\(status)")
+            #expect(error?.isBodyInvalid == true && error?.httpStatus == status, "\(status)")
+        }
+        #expect(TamgaAPIErrorCode.bodyInvalid == "BODY_INVALID")
+    }
+
+    @Test("SIGNING_KEY_MISSING on a signed validation is a typed error even when require is false")
+    func signingKeyMissingOnValidation() async {
+        for require in [false, true] {
+            let error = await apiError(
+                status: 422, code: "SIGNING_KEY_MISSING",
+                signing: ResponseSigning(keySet: [], require: require)
+            ) { _ = try await $0.validateByKey("K") }
+            #expect(error?.isSigningKeyMissing == true, "require \(require)")
+            #expect(error?.httpStatus == 422, "require \(require)")
+        }
+    }
+
+    @Test("every documented code round-trips at every status that carries it")
+    func codesRoundTripAtAnyStatus() async {
+        let codes = ["LICENSE_SUSPENDED", "LICENSE_EXPIRED", "BODY_INVALID", "SIGNING_KEY_MISSING",
+                     "ENCRYPTION_REQUIRED", "SCOPE_NOT_SUPPORTED"]
+        for code in codes {
+            for status in [400, 401, 403, 422] {
+                let error = await apiError(status: status, code: code) { _ = try await $0.validateByKey("K") }
+                #expect(error?.apiCode == code && error?.httpStatus == status, "\(code) at \(status)")
+            }
+        }
+    }
+}

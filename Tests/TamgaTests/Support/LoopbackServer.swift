@@ -30,13 +30,25 @@ final class LoopbackServer: @unchecked Sendable {
         /// bytes. Declaring more than is sent is how the streaming cap gets
         /// exercised without waiting on a real multi-megabyte transfer.
         case body(declaredLength: Int, actualBytes: Int)
+        /// Exactly these bytes, header block included, for exercising what the
+        /// HTTP layer does with a reply it was not expecting (a content-coding).
+        case rawResponse(Data)
     }
 
     private let listenSocket: Int32
     private let queue = DispatchQueue(label: "tamga.loopback")
     private let counterLock = NSLock()
     private var accepted = 0
+    private var received = ""
     private(set) var port: UInt16 = 0
+
+    /// The request exactly as it arrived on the socket (headers and any body that
+    /// fit in the first read). Empty until a connection has been served.
+    var receivedRequest: String {
+        counterLock.lock()
+        defer { counterLock.unlock() }
+        return received
+    }
 
     /// How many connections this server has accepted.
     ///
@@ -94,16 +106,20 @@ final class LoopbackServer: @unchecked Sendable {
         queue.async { [listenSocket, weak self] in
             let connection = accept(listenSocket, nil, nil)
             guard connection >= 0 else { return }
-            if let self {
-                self.counterLock.lock()
-                self.accepted += 1
-                self.counterLock.unlock()
-            }
-            var scratch = [UInt8](repeating: 0, count: 4096)
-            _ = read(connection, &scratch, 4096)
+            self?.record(connection)
             Self.respond(on: connection, behaviour: behaviour)
             close(connection)
         }
+    }
+
+    /// Counts the connection and keeps what the client sent first.
+    private func record(_ connection: Int32) {
+        var scratch = [UInt8](repeating: 0, count: 4096)
+        let count = read(connection, &scratch, 4096)
+        counterLock.lock()
+        accepted += 1
+        if count > 0 { received = String(bytes: scratch[0..<count], encoding: .utf8) ?? "" }
+        counterLock.unlock()
     }
 
     private static func respond(on connection: Int32, behaviour: Behaviour) {
@@ -112,6 +128,8 @@ final class LoopbackServer: @unchecked Sendable {
             let response = "HTTP/1.1 \(status) \(reason)\r\nLocation: \(location)\r\n"
                 + "Content-Length: 0\r\nConnection: close\r\n\r\n"
             _ = response.withCString { write(connection, $0, strlen($0)) }
+        case .rawResponse(let bytes):
+            _ = bytes.withUnsafeBytes { write(connection, $0.baseAddress, bytes.count) }
         case .body(let declaredLength, let actualBytes):
             let header = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.api+json\r\n"
                 + "Content-Length: \(declaredLength)\r\nConnection: close\r\n\r\n"

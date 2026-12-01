@@ -140,3 +140,100 @@ struct URLSessionTransportTests {
         }
     }
 }
+
+/// Signed replies carry no content-coding, so the digest is over exactly the bytes
+/// received. These run against a real socket because only the real `URLSession`
+/// decides whether a body is decompressed before the SDK hashes it.
+@Suite("Content-coding on signed replies")
+struct ContentCodingTests {
+    private func response(headers: [String: String], body: Data) -> Data {
+        var head = "HTTP/1.1 200 OK\r\n"
+        for (name, value) in headers { head += "\(name): \(value)\r\n" }
+        head += "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        return Data(head.utf8) + body
+    }
+
+    @Test("a signed request asks for the identity coding on the wire")
+    func signedRequestSendsAcceptEncodingIdentity() async throws {
+        let server = try #require(LoopbackServer(behaviour: .rawResponse(
+            response(headers: ["Content-Type": "application/json"], body: Data("{}".utf8)))))
+        defer { server.stop() }
+        let client = TamgaClient(
+            accountId: "acct", auth: .licenseKey("k"), host: server.baseURL, timeout: 5,
+            responseSigning: ResponseSigning(keySet: [], require: false))
+
+        _ = try? await client.quickValidate("lic-1")
+
+        let request = server.receivedRequest.lowercased()
+        #expect(request.contains("accept-encoding: identity"), "\(request)")
+        #expect(!request.contains("gzip"), "no compressed coding may be offered: \(request)")
+    }
+
+    /// gzip of the `valid_quick_validate_no_body_flat_reply` vector's body, so the
+    /// vector's own signature headers are valid for the decompressed bytes.
+    private static let gzipVectorBody = Data(hex:
+        "1f8b0800000000000213ab562a2956b25232323032d53534d43536083130b002233d03038328251d"
+        + "a5b2c49ccc1425ab92a2d2541da594d492c4cc1ca086cc620588848e52727e4a2a5024ccd1c7d345"
+        + "a9160096d90b5051000000")
+
+    /// Runs the vector's quick-validate reply through the real `URLSession` path,
+    /// optionally content-coded, and returns the outcome.
+    private func quickValidate(coded: Bool) async throws -> Result<ValidationMeta, TamgaError> {
+        let vectors = try VectorFixture.decode(ResponseSignatureVectors.self, "response-signature")
+        let testCase = try #require(vectors.cases.first { $0.name == "valid_quick_validate_no_body_flat_reply" })
+        var headers = testCase.response.headers.merging(["Content-Type": "application/json"]) { first, _ in first }
+        let body: Data
+        if coded {
+            headers["Content-Encoding"] = "gzip"
+            body = Self.gzipVectorBody
+        } else {
+            body = Data(testCase.response.body.utf8)
+        }
+        let server = try #require(LoopbackServer(behaviour: .rawResponse(response(headers: headers, body: body))))
+        defer { server.stop() }
+        let nonce = testCase.nonce
+        let client = TamgaClient(
+            accountId: testCase.accountId, auth: .licenseKey("k"), host: server.baseURL,
+            performer: URLSessionTransport(configuration: .ephemeral, maxResponseBytes: 1_000_000),
+            responseSigning: ResponseSigning(
+                keySet: [.ed25519(publicKey: vectors.publicKeyB64)], require: true),
+            nonceGenerator: { nonce })
+        do {
+            return .success(try await client.quickValidate("01936f3e-0000-7000-8000-00000000b001"))
+        } catch let error as TamgaError {
+            return .failure(error)
+        }
+    }
+
+    @Test("control: the vector's identity-coded reply verifies over a real socket")
+    func identityReplyVerifies() async throws {
+        guard case .success(let meta) = try await quickValidate(coded: false) else {
+            Issue.record("the uncoded vector reply must verify")
+            return
+        }
+        #expect(meta.valid)
+    }
+
+    @Test("a content-coded reply is refused even though URLSession decodes it to bytes the signature covers")
+    func contentCodedReplyIsRefused() async throws {
+        guard case .failure(let error) = try await quickValidate(coded: true),
+              case .responseSignatureInvalid(let reason) = error else {
+            Issue.record("a gzip-coded signed reply must be RESPONSE_SIGNATURE_INVALID")
+            return
+        }
+        #expect(reason.contains("content-coding"))
+    }
+}
+
+private extension Data {
+    init(hex: String) {
+        var bytes: [UInt8] = []
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            bytes.append(UInt8(hex[index..<next], radix: 16) ?? 0)
+            index = next
+        }
+        self.init(bytes)
+    }
+}
