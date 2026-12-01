@@ -106,7 +106,7 @@ final class LoopbackServer: @unchecked Sendable {
         // several servers running at once (Swift Testing runs suites in parallel)
         // would each pin a GCD worker. On a small CI runner that starves the pool
         // the tests themselves need, which showed up as a hung iOS Simulator run.
-        let serve = { [listenSocket, self] in
+        let serve: @Sendable () -> Void = { [listenSocket, self] in
             let connection = accept(listenSocket, nil, nil)
             guard connection >= 0 else { return }
             self.record(connection)
