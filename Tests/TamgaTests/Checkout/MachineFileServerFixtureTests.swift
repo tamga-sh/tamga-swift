@@ -83,7 +83,7 @@ struct MachineFileServerFixtureTests {
 
         if fixture.expired {
             let error = checkoutError {
-                _ = try file.verifyWithClaims(
+                _ = try file.legacyVerifyWithClaims(
                     scheme: scheme, publicKey: publicKey,
                     licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
                     now: issuedAt
@@ -99,7 +99,7 @@ struct MachineFileServerFixtureTests {
             return
         }
 
-        let result = try file.verifyWithClaims(
+        let result = try file.legacyVerifyWithClaims(
             scheme: scheme, publicKey: publicKey,
             licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
             now: issuedAt
@@ -126,7 +126,7 @@ struct MachineFileServerFixtureTests {
         guard let exp = claims.exp else { return }
 
         // Just inside the skew tolerance: still good.
-        let stillValid = try file.verifyWithClaims(
+        let stillValid = try file.legacyVerifyWithClaims(
             scheme: scheme, publicKey: publicKey,
             licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
             now: exp + LicenseFile.clockSkewToleranceSeconds
@@ -135,7 +135,7 @@ struct MachineFileServerFixtureTests {
 
         // One second past it: rejected.
         let error = checkoutError {
-            _ = try file.verifyWithClaims(
+            _ = try file.legacyVerifyWithClaims(
                 scheme: scheme, publicKey: publicKey,
                 licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
                 now: exp + LicenseFile.clockSkewToleranceSeconds + 1

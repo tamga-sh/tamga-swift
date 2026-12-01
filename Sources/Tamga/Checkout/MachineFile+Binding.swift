@@ -22,13 +22,15 @@ extension MachineFile {
         try OfflineChecks.checkTimes(
             claims: claims, now: options.resolvedNow, requireExpiry: options.requireExpiry)
 
-        // TODO-MACH-IDS (contract B1, deferred by the owner on 2026-12-01): the ids
-        // are required only when an expectation names them, and by the pair
-        // helper. A stand-alone verify without expectations tolerates their
-        // absence because every server-issued `.machine` fixture in this repo
-        // lacks them. Once those fixtures are regenerated with `license_id` and
-        // `policy_id`, require both here unconditionally.
+        // `license_id` and `policy_id` are required on every verified machine file.
+        // The server signs both (`MachineResource`, since 2026-09-06); a file issued
+        // before then lacks them and is refused, so a cached older file must be
+        // checked out again. Absent is a payload error, never a pass.
         let machine = Machine.fromResource(resource)
+        if !options.allowsMissingIds {
+            guard machine.licenseId != nil else { throw Self.missingId("license_id") }
+            guard machine.policyId != nil else { throw Self.missingId("policy_id") }
+        }
         if let expected = options.expectedLicenseId {
             guard let actual = machine.licenseId else { throw Self.missingId("license_id") }
             guard actual == expected else {

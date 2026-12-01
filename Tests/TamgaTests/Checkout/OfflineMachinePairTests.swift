@@ -130,30 +130,6 @@ struct OfflineMachinePairTests {
         }
     }
 
-    @Test("a stand-alone machine verify tolerates absent ids until an expectation names them")
-    func standAloneMachineIds() throws {
-        var machine = SignedFileBuilder.Machine()
-        machine.licenseId = nil
-        machine.policyId = nil
-        func verify(_ options: MachineVerifyOptions) throws {
-            var options = options
-            options.now = Self.now
-            _ = try MachineFile.parse(builder.machineFile(machine)).verifyWithClaims(
-                signingKeys: [builder.signingKey], scheme: .ed25519Sign,
-                licenseKey: SignedFileBuilder.licenseKey,
-                fingerprint: SignedFileBuilder.fingerprint, options: options)
-        }
-        try verify(MachineVerifyOptions())   // TODO-MACH-IDS: deferred, see MachineFile+Binding
-        for options in [MachineVerifyOptions(expectedLicenseId: CheckoutFixture.licenseId),
-                        MachineVerifyOptions(expectedPolicyIds: [CheckoutFixture.policyId])] {
-            let error = checkoutError { try verify(options) }
-            guard case .offlineFileFormat? = error else {
-                Issue.record("expected offlineFileFormat, got \(String(describing: error))")
-                continue
-            }
-        }
-    }
-
     @Test("the pair helper rejects another machine's fingerprint and an empty one")
     func pairFingerprint() {
         #expect(checkoutError { _ = try pair(fingerprint: "elsewhere") } == .fingerprintMismatch)

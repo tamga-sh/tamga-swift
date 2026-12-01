@@ -68,3 +68,12 @@ Fixtures are regenerated from the server, not from here. When a new set lands, c
 whole directory including `manifest.json`; the tests iterate the manifest, so extra
 fixtures are picked up with no code change. Regenerating one file without its manifest
 entry will fail as a key mismatch that looks exactly like a signature bug.
+
+## Legacy: these files carry no `license_id` / `policy_id`
+
+All 12 files were minted before 2026-09-06, when the server's `MachineResource` began signing
+`license_id` and `policy_id`. The SDK now requires both on every verified `.machine`, so these
+fixtures are used only for the signature and decrypt stages, through the internal
+`allowsMissingIds` test seam (`MachineFile.legacyVerifyWithClaims`). Fully formed files are made
+with the test signer in `MachineIdsRequiredTests`. TODO: replace these with server-regenerated
+fixtures when the API team supplies them; do not regenerate them here.

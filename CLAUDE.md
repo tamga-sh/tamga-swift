@@ -288,12 +288,11 @@ specification covers the full set, including analytics/EE items that don't touch
   filter** — `filter[q]` is `%term%` ILIKE across `name`/`hostname`/`fingerprint`, truncated at
   200 chars; multi-value filters are comma-joined inside one value, because a repeated key
   silently collapses to its last occurrence.
-- **A machine resource carries no `relationships`, and the server-issued `.machine` fixtures carry
-  no `license_id` or `policy_id` attributes.** The 2026-11 hardening contract (A2) says a machine
-  file's attributes include both, and `Machine` now models them (`licenseId`, `policyId`), but all
-  12 files in `Tests/TamgaTests/Fixtures/MachineFiles/` — real server output — lack them, so a
-  standalone machine-file verify does NOT require them (it would reject every real file) and the
-  pair helper `TamgaOffline.verifyLicenseAndMachine` fails closed when they are absent. No
+- **A machine resource carries no `relationships`, and the 12 server-issued `.machine` fixtures
+  carry no `license_id` or `policy_id` attributes** because they predate 2026-09-06, when the server
+  began signing them. `Machine` models both (`licenseId`, `policyId`) and every verify entry point
+  now requires them (see "Machine ids are required everywhere" below), so those fixtures are used
+  only through the internal legacy seam. No
   serializer in the API emits a relationships block. So nothing client-side can tell which licence a
   machine belongs to from a plain API resource,
   which is why `reactivateMachine`'s fingerprint lookup is licence-scoped in the query
@@ -503,14 +502,15 @@ Contract: `../docs/plans/2026-11-30-security-hardening/` (`00-common-contract.md
   5-component reply with a `"content-digest";req` base line, no body means the 4-component form,
   and the other is invalid. The request digest is recomputed, never read from the reply. The local
   clock is never used (`created` vs the signed `meta.ts`, or the top-level `ts` when flat).
-- **Machine ids (TODO-MACH-IDS).** `licenseId`/`policyId` are required in `verifyLicenseAndMachine`
-  and whenever `expectedLicenseId`/`expectedPolicyIds` is set (absent is `.offlineFileFormat`); a
-  stand-alone verify tolerates their absence because the server-issued fixtures lack them. Tighten
-  when the fixtures are regenerated.
-- **Trust anchor.** A key set fetched at runtime is never a trust anchor for an app on a customer's
-  machine; docs and `listSigningKeys()` say so. Do not re-add "refresh the key set" advice.
-- **`TamgaCheckoutError` gained cases**, which breaks a consumer's exhaustive `switch`; this is why
-  the bump is the owner's call.
+- **Machine ids are required everywhere.** `license_id` and `policy_id` must be present on every
+  verified `.machine` at every verify entry point (stand-alone, with-claims, key-set, pair helper):
+  absent is `.offlineFileFormat`, never a pass. tamga-api's `MachineResource` has signed both since
+  2026-09-06 (commit 748edba, read in a local tamga-api checkout), so older files are refused and
+  must be checked out again. The 12 server-minted fixtures in `Tests/TamgaTests/Fixtures/MachineFiles/`
+  predate that and have no ids; they reach the signature/decrypt stages only through the internal
+  `MachineVerifyOptions.allowsMissingIds` seam (`MachineFile.legacyVerifyWithClaims` in the test
+  support), which no public API sets. TODO: swap in server-regenerated fixtures when the API team
+  supplies them. `MachineIdsRequiredTests` uses a test-signed file with the real attribute set.
 
 ## Testing
 
