@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/tamga-sh/tamga-swift/compare/v1.5.0...v1.5.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **transport:** refuse content-coded signed replies and map BODY_INVALID ([#46](https://github.com/tamga-sh/tamga-swift/issues/46)) ([5437e94](https://github.com/tamga-sh/tamga-swift/commit/5437e940d27f5b5fe4c322fc41508398666ec7e8))
+
 ## [1.5.0](https://github.com/tamga-sh/tamga-swift/compare/v1.4.0...v1.5.0) (2026-12-01)
 
 
