@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Least privilege: no job here writes to the repository, comments, or publishes.
+# Without this block the GITHUB_TOKEN gets the repository's default permissions.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
