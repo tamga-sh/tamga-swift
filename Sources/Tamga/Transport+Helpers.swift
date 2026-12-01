@@ -235,6 +235,11 @@ extension Transport {
             method: method, url: request.url, nonce: nonceGenerator(), body: request.httpBody)
         request.setValue(ResponseSignatureVerifier.acceptHeader(nonce: info.nonce),
                          forHTTPHeaderField: "Tamga-Accept-Signature")
+        // A signed reply carries no content-coding, so its digest is over exactly the
+        // bytes received. URLSession offers `gzip, deflate` by default and decodes a
+        // coded reply before the SDK sees it, which would let a middlebox change what
+        // is hashed; ask for the identity coding instead.
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         return (signing, info)
     }
 

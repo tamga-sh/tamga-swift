@@ -125,11 +125,21 @@ public enum TamgaAPIErrorCode {
     /// bytes cannot be served. Not an authorization problem.
     public static let storageUnavailable = "STORAGE_UNAVAILABLE"
 
+    // MARK: Request bodies (HTTP 422)
+
+    /// `POST /licenses/actions/validate-key` refused its body: an unknown member,
+    /// a member of the wrong type, invalid JSON, or a missing JSON content type.
+    /// `422`, not `400`; match on this code, never on the status.
+    public static let bodyInvalid = "BODY_INVALID"
+
     // MARK: Key material (HTTP 422)
 
     /// The account holds no signing key for the operation -- a licence or
-    /// machine check-out, or an offline proof -- so the server refuses rather
-    /// than signing with nothing. Pre-patch servers issued such files anyway,
+    /// machine check-out, an offline proof, or a validation that asked for a
+    /// signed reply (`Tamga-Accept-Signature`) -- so the server refuses rather
+    /// than signing with nothing or answering unsigned. It does so even when
+    /// `ResponseSigning.require` is false: the SDK surfaces it as this typed
+    /// error, never as a silent downgrade to an unsigned verdict. Pre-patch servers issued such files anyway,
     /// stamping `key_id("")` (`e3b0c44298fc1c14`) as the `kid`. Not
     /// retryable: an operator rotates a key in.
     public static let signingKeyMissing = "SIGNING_KEY_MISSING"
@@ -313,8 +323,12 @@ extension TamgaError {
         return id
     }
 
-    /// Whether check-out or offline-proof generation was refused because the
-    /// account holds no signing key (`SIGNING_KEY_MISSING`). Not retryable.
+    /// Whether the server refused a body (`BODY_INVALID`, `422`). Not retryable.
+    public var isBodyInvalid: Bool { apiCode == TamgaAPIErrorCode.bodyInvalid }
+
+    /// Whether check-out, offline-proof generation or a signed validation was
+    /// refused because the account holds no signing key (`SIGNING_KEY_MISSING`).
+    /// Not retryable.
     /// `SECRET_KEY_MISSING` (token minting) is a sibling with the same remedy
     /// class; compare `apiCode` against `TamgaAPIErrorCode.secretKeyMissing`.
     public var isSigningKeyMissing: Bool {

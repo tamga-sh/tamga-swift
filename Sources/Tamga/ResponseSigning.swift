@@ -108,6 +108,8 @@ enum ResponseSignatureVerifier {
             throw invalid("a signature header is missing")
         }
 
+        try rejectContentCoding(response)
+
         // 1. the form, chosen by what this SDK sent
         guard let parts = parse(signatureInput: input, hasRequestBody: request.body != nil) else {
             throw invalid("Signature-Input is not the canonical form for this request (form)")
@@ -147,6 +149,17 @@ enum ResponseSignatureVerifier {
               abs(Double(parts.created) - timestamp) <= allowedClockDistanceSeconds else {
             throw invalid("created is not within 60 s of the signed ts (skew)")
         }
+    }
+
+    /// A signed reply carries no content-coding, so its digest is over exactly the
+    /// bytes on the wire. URLSession decodes a coded body before this code sees it
+    /// (and keeps the `Content-Encoding` header), so a coded reply would be hashed
+    /// in a form the server never signed: refuse it outright.
+    private static func rejectContentCoding(_ response: HTTPURLResponse) throws {
+        guard let coding = response.value(forHTTPHeaderField: "Content-Encoding")?
+            .trimmingCharacters(in: .whitespaces).lowercased(), !coding.isEmpty, coding != "identity"
+        else { return }
+        throw invalid("the reply is content-coded (\(coding)); signed replies carry no content-coding (form)")
     }
 
     /// `sha-256=:<std-base64(SHA-256(bytes))>:`
