@@ -124,7 +124,7 @@ struct SigningKeysEndpointTests {
 
         let file = try MachineFile.parse(fixture.pem())
         let claims = try fixture.claims()
-        let verified = try file.verifyWithClaims(
+        let verified = try file.legacyVerifyWithClaims(
             signingKeys: keys, scheme: .ed25519Sign,
             licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
             now: claims.iat)

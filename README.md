@@ -278,6 +278,12 @@ let (machine, claims) = try MachineFile.parse(pem).verifyWithClaims(
 )
 ```
 
+> **A machine file must carry `license_id` and `policy_id`.** Every verify entry point (stand-alone,
+> with claims, with a key set, and `TamgaOffline.verifyLicenseAndMachine`) throws
+> `TamgaCheckoutError.offlineFileFormat` for a file that lacks either, never a pass. The server has
+> signed both since 2026-09-06; a `.machine` file issued before then does not carry them and is now
+> refused, so check out again any older file you cached.
+
 ### Key rotation
 
 A file signed before the account rotated its signing key does not verify against the current key.

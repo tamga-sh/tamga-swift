@@ -69,6 +69,11 @@ public struct MachineVerifyOptions: Equatable, Sendable {
     public var expectedPolicyIds: Set<String>?
     /// The clock for every time check, as unix seconds; `nil` is the system clock.
     public var now: Int64?
+    /// Test seam, not exported: skips the requirement that the signed payload
+    /// carries `license_id` and `policy_id`. Exists only so the 12 legacy
+    /// server-minted fixtures (issued before 2026-09-06, no ids) can still
+    /// exercise the signature and decrypt stages. No public API sets it.
+    var allowsMissingIds = false
 
     public init(
         requireEncrypted: Bool = false,
