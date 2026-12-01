@@ -43,6 +43,12 @@ struct MachineFileFixture: Sendable, CustomStringConvertible {
     let expired: Bool
     /// The signing scheme, as the server's `LicenseScheme` variant name.
     let scheme: String
+    /// `data.id` the manifest expects.
+    let machineId: String
+    /// `data.attributes.license_id` the manifest expects.
+    let licenseId: String
+    /// `data.attributes.policy_id` the manifest expects.
+    let policyId: String
 
     var description: String { name }
 
@@ -160,7 +166,10 @@ struct MachineFileFixture: Sendable, CustomStringConvertible {
                     licenseKey: entry.licenseKey,
                     fingerprint: entry.fingerprint,
                     expired: entry.expired,
-                    scheme: entry.scheme
+                    scheme: entry.scheme,
+                    machineId: entry.machineId,
+                    licenseId: entry.licenseId,
+                    policyId: entry.policyId
                 )
             }
     }()
@@ -184,6 +193,9 @@ struct MachineFileFixture: Sendable, CustomStringConvertible {
         let fingerprint: String
         let expired: Bool
         let scheme: String
+        let machineId: String
+        let licenseId: String
+        let policyId: String
     }
 }
 
@@ -234,7 +246,7 @@ extension MachineFileFixture {
         }
         let file = try MachineFile.parse(pem())
         do {
-            return try file.legacyVerifyWithClaims(
+            return try file.verifyWithClaims(
                 scheme: scheme, publicKey: publicKey,
                 licenseKey: licenseKey ?? "", fingerprint: fingerprint, now: 0
             ).claims
@@ -285,44 +297,5 @@ func checkoutError(
     } catch {
         Issue.record("expected a TamgaCheckoutError, got \(error)", sourceLocation: sourceLocation)
         return nil
-    }
-}
-
-// MARK: - Legacy, no ids
-
-/// The 12 server-minted fixtures in `Fixtures/MachineFiles/` were issued before
-/// 2026-09-06, when the server began signing `license_id` and `policy_id`. Every
-/// public verify entry point now refuses a file without them, so these fixtures
-/// reach the signature and decrypt stages only through the internal
-/// `allowsMissingIds` seam, which no public API sets.
-///
-/// TODO: swap these for server-regenerated fixtures when the API team supplies
-/// them, and delete this extension.
-extension MachineFile {
-    /// Legacy, no ids: single-key verify with the id requirement waived.
-    func legacyVerifyWithClaims(
-        scheme: LicenseScheme, publicKey: Data, licenseKey: String, fingerprint: String, now: Int64
-    ) throws -> VerifiedMachine {
-        try verifyWithClaims(
-            scheme: scheme, publicKey: publicKey, licenseKey: licenseKey, fingerprint: fingerprint,
-            options: MachineVerifyOptions(now: now, allowsMissingIds: true))
-    }
-
-    /// Legacy, no ids: key-set verify with the id requirement waived.
-    func legacyVerifyWithClaims(
-        signingKeys: [TamgaSigningKey], scheme: LicenseScheme, licenseKey: String,
-        fingerprint: String, now: Int64
-    ) throws -> VerifiedMachineFile {
-        try verifyWithClaims(
-            signingKeys: signingKeys, scheme: scheme, licenseKey: licenseKey, fingerprint: fingerprint,
-            options: MachineVerifyOptions(now: now, allowsMissingIds: true))
-    }
-}
-
-extension MachineVerifyOptions {
-    /// Legacy, no ids: see `MachineFile.legacyVerifyWithClaims`.
-    init(now: Int64, allowsMissingIds: Bool) {
-        self.init(now: now)
-        self.allowsMissingIds = allowsMissingIds
     }
 }

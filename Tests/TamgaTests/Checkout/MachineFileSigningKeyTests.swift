@@ -45,7 +45,7 @@ struct MachineFileSigningKeyTests {
 
         if fixture.expired {
             let error = checkoutError {
-                _ = try file.legacyVerifyWithClaims(
+                _ = try file.verifyWithClaims(
                     signingKeys: [key], scheme: .ed25519Sign,
                     licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
                     now: issuedAt)
@@ -54,7 +54,7 @@ struct MachineFileSigningKeyTests {
             return
         }
 
-        let verified = try file.legacyVerifyWithClaims(
+        let verified = try file.verifyWithClaims(
             signingKeys: [key], scheme: .ed25519Sign,
             licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
             now: issuedAt)
@@ -62,6 +62,8 @@ struct MachineFileSigningKeyTests {
         #expect(verified.key.kid == fixture.kid)
         #expect(verified.claims.kid == fixture.kid)
         #expect(verified.machine.fingerprint == fixture.fingerprint)
+        #expect(verified.machine.licenseId == fixture.licenseId)
+        #expect(verified.machine.policyId == fixture.policyId)
     }
 
     /// An unset scheme means Ed25519 server-side (`check_out_machine.rs:68-73`),
@@ -75,7 +77,7 @@ struct MachineFileSigningKeyTests {
         // Either it verifies or it is expired -- what it must not be is
         // `keyIdNotApplicable`.
         do {
-            let verified = try file.legacyVerifyWithClaims(
+            let verified = try file.verifyWithClaims(
                 signingKeys: [key], scheme: LicenseScheme.none,
                 licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
                 now: issuedAt)
@@ -97,7 +99,7 @@ struct MachineFileSigningKeyTests {
         let key = TamgaSigningKey.ed25519(publicKey: fixture.publicKeyB64)
 
         let error = signingKeyError {
-            _ = try file.legacyVerifyWithClaims(
+            _ = try file.verifyWithClaims(
                 signingKeys: [key], scheme: scheme,
                 licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
                 now: 0)
@@ -114,7 +116,7 @@ struct MachineFileSigningKeyTests {
         let scheme = try #require(fixture.licenseScheme)
 
         let error = signingKeyError {
-            _ = try file.legacyVerifyWithClaims(
+            _ = try file.verifyWithClaims(
                 signingKeys: [], scheme: scheme,
                 licenseKey: "", fingerprint: fixture.fingerprint, now: 0)
         }
@@ -129,7 +131,7 @@ struct MachineFileSigningKeyTests {
             publicKey: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString())
 
         let error = signingKeyError {
-            _ = try file.legacyVerifyWithClaims(
+            _ = try file.verifyWithClaims(
                 signingKeys: [stranger], scheme: .ed25519Sign,
                 licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
                 now: 0)
@@ -148,7 +150,7 @@ struct MachineFileSigningKeyTests {
         let key = TamgaSigningKey.ed25519(publicKey: fixture.publicKeyB64)
 
         let error = checkoutError {
-            _ = try file.legacyVerifyWithClaims(
+            _ = try file.verifyWithClaims(
                 signingKeys: [key], scheme: .ed25519Sign,
                 licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
                 now: 0)
@@ -162,7 +164,7 @@ struct MachineFileSigningKeyTests {
         let file = try MachineFile.parse(fixture.pem())
 
         let error = signingKeyError {
-            _ = try file.legacyVerifyWithClaims(
+            _ = try file.verifyWithClaims(
                 signingKeys: [], scheme: .ed25519Sign,
                 licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
                 now: 0)

@@ -18,18 +18,27 @@ struct SigningKeyTests {
     /// rule cannot agree with itself here the way a self-generated fixture
     /// would let it.
     ///
-    /// **What this proves and what it does not.** It proves the *hash rule*:
-    /// first eight bytes of SHA-256 over the public key string, hex. It does
-    /// **not** prove which key the live server hashes, because the fixture
-    /// generator and the live checkout handlers differ on exactly that point --
-    /// each fixture's `kid` is derived from its own scheme's key, while
-    /// `check_out_machine.rs:125-127` derives it from
-    /// `account.ed25519_public_key` whatever the scheme. That divergence is why
+    /// **What this proves and what it does not.** For the Ed25519 fixtures it
+    /// proves the *hash rule*: first eight bytes of SHA-256 over the public key
+    /// string, hex. The regenerated set is produced by the server's own
+    /// serializer, which derives every file's `kid` from the account's Ed25519
+    /// public key whatever the signing scheme
+    /// (`check_out_machine.rs:125-127`). So for an ECDSA or RSA fixture the
+    /// `kid` is deliberately NOT the hash of that fixture's own `public_key_b64`:
+    /// the claim names a key that did not sign the file, which is why
     /// `verifyWithClaims(signingKeys:scheme:...)` refuses non-Ed25519 schemes
-    /// instead of trusting the claim.
-    @Test("every server fixture's kid reproduces from its own public key", arguments: MachineFileFixture.all)
-    func keyIdMatchesEveryServerFixture(fixture: MachineFileFixture) {
+    /// instead of trusting it.
+    @Test("an Ed25519 fixture's kid reproduces from its own public key",
+          arguments: MachineFileFixture.all.filter { $0.licenseScheme == .ed25519Sign })
+    func keyIdMatchesEveryEd25519Fixture(fixture: MachineFileFixture) {
         #expect(TamgaSigningKey.keyId(forPublicKey: fixture.publicKeyB64) == fixture.kid)
+    }
+
+    @Test("an ECDSA or RSA fixture's kid names the account's Ed25519 key, not its own signing key",
+          arguments: MachineFileFixture.all.filter { $0.licenseScheme != .ed25519Sign })
+    func keyIdOfANonEd25519FixtureIsNotItsOwnKey(fixture: MachineFileFixture) {
+        #expect(fixture.kid.count == 16)
+        #expect(TamgaSigningKey.keyId(forPublicKey: fixture.publicKeyB64) != fixture.kid)
     }
 
     /// The single most likely way to get this wrong: hashing the decoded key
@@ -40,7 +49,8 @@ struct SigningKeyTests {
     /// are 32-ish bytes of plausible-looking input and both produce a
     /// plausible-looking hex id, so nothing about the output says which was
     /// used -- only a test comparing them does.
-    @Test("the kid hashes the base64 string, not the decoded key bytes", arguments: MachineFileFixture.all)
+    @Test("the kid hashes the base64 string, not the decoded key bytes",
+          arguments: MachineFileFixture.all.filter { $0.licenseScheme == .ed25519Sign })
     func keyIdHashesTheStringNotTheDecodedBytes(fixture: MachineFileFixture) throws {
         let decoded = try #require(Data(base64Encoded: fixture.publicKeyB64))
         let fromDecodedBytes = SHA256.hash(data: decoded)
