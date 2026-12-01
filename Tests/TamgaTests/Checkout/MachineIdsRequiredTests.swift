@@ -113,9 +113,8 @@ struct MachineIdsRequiredTests {
 
     @Test("a machine file with the full real attribute set verifies and exposes every id")
     func fullyFormedMachineFile() throws {
-        // TODO: swap in server-regenerated fixtures when the API team supplies them.
-        // This one is minted by the test signer but mirrors the attribute set
-        // `MachineResource` serialises.
+        // Minted by the test signer, mirroring the attribute set `MachineResource`
+        // serialises. The server-minted set is exercised by the fixture suites.
         let json = Data("""
         {"data":{"id":"mach_123","type":"machines","attributes":{\
         "license_id":"\(CheckoutFixture.licenseId)","policy_id":"\(CheckoutFixture.policyId)",\

@@ -288,11 +288,9 @@ specification covers the full set, including analytics/EE items that don't touch
   filter** — `filter[q]` is `%term%` ILIKE across `name`/`hostname`/`fingerprint`, truncated at
   200 chars; multi-value filters are comma-joined inside one value, because a repeated key
   silently collapses to its last occurrence.
-- **A machine resource carries no `relationships`, and the 12 server-issued `.machine` fixtures
-  carry no `license_id` or `policy_id` attributes** because they predate 2026-09-06, when the server
-  began signing them. `Machine` models both (`licenseId`, `policyId`) and every verify entry point
-  now requires them (see "Machine ids are required everywhere" below), so those fixtures are used
-  only through the internal legacy seam. No
+- **A machine resource carries no `relationships`.** `Machine` models `licenseId` and `policyId`
+  (flat attributes the server has signed since 2026-09-06) and every verify entry point requires
+  them (see "Machine ids are required everywhere" below). No
   serializer in the API emits a relationships block. So nothing client-side can tell which licence a
   machine belongs to from a plain API resource,
   which is why `reactivateMachine`'s fingerprint lookup is licence-scoped in the query
@@ -506,11 +504,10 @@ Contract: `../docs/plans/2026-11-30-security-hardening/` (`00-common-contract.md
   verified `.machine` at every verify entry point (stand-alone, with-claims, key-set, pair helper):
   absent is `.offlineFileFormat`, never a pass. tamga-api's `MachineResource` has signed both since
   2026-09-06 (commit 748edba, read in a local tamga-api checkout), so older files are refused and
-  must be checked out again. The 12 server-minted fixtures in `Tests/TamgaTests/Fixtures/MachineFiles/`
-  predate that and have no ids; they reach the signature/decrypt stages only through the internal
-  `MachineVerifyOptions.allowsMissingIds` seam (`MachineFile.legacyVerifyWithClaims` in the test
-  support), which no public API sets. TODO: swap in server-regenerated fixtures when the API team
-  supplies them. `MachineIdsRequiredTests` uses a test-signed file with the real attribute set.
+  must be checked out again. The 12 server-minted fixtures in
+  `Tests/TamgaTests/Fixtures/MachineFiles/` are the regenerated set that carries the ids (provenance
+  in the contract folder's `vectors/machine-files/README.md`); there is no seam that skips the id
+  requirement. `MachineIdsRequiredTests` uses a test-signed file with the real attribute set.
 
 ## Testing
 

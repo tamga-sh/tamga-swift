@@ -27,10 +27,8 @@ extension MachineFile {
         // before then lacks them and is refused, so a cached older file must be
         // checked out again. Absent is a payload error, never a pass.
         let machine = Machine.fromResource(resource)
-        if !options.allowsMissingIds {
-            guard machine.licenseId != nil else { throw Self.missingId("license_id") }
-            guard machine.policyId != nil else { throw Self.missingId("policy_id") }
-        }
+        guard machine.licenseId != nil else { throw Self.missingId("license_id") }
+        guard machine.policyId != nil else { throw Self.missingId("policy_id") }
         if let expected = options.expectedLicenseId {
             guard let actual = machine.licenseId else { throw Self.missingId("license_id") }
             guard actual == expected else {

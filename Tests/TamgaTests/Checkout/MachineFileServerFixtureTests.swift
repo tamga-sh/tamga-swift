@@ -83,7 +83,7 @@ struct MachineFileServerFixtureTests {
 
         if fixture.expired {
             let error = checkoutError {
-                _ = try file.legacyVerifyWithClaims(
+                _ = try file.verifyWithClaims(
                     scheme: scheme, publicKey: publicKey,
                     licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
                     now: issuedAt
@@ -99,7 +99,7 @@ struct MachineFileServerFixtureTests {
             return
         }
 
-        let result = try file.legacyVerifyWithClaims(
+        let result = try file.verifyWithClaims(
             scheme: scheme, publicKey: publicKey,
             licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
             now: issuedAt
@@ -107,6 +107,33 @@ struct MachineFileServerFixtureTests {
         #expect(result.machine.fingerprint == fixture.fingerprint)
         #expect(result.claims.kid == fixture.kid)
         #expect(!result.claims.jti.isEmpty)
+        // The ids the server signs, asserted against the manifest.
+        #expect(result.machine.id == fixture.machineId)
+        #expect(result.machine.licenseId == fixture.licenseId)
+        #expect(result.machine.policyId == fixture.policyId)
+        #expect(result.machine.ownerId == nil && result.machine.groupId == nil
+            && result.machine.environmentId == nil)
+        // A machine that has not heartbeated: a state the server really emits and a stable one.
+        #expect(result.machine.heartbeatStatus == .notStarted)
+        #expect(result.machine.lastHeartbeatAt == nil && result.machine.nextHeartbeatAt == nil)
+    }
+
+    /// The plain fixtures' payloads can be read without verifying, which lets the
+    /// expired ones be checked against the manifest too.
+    @Test("every plain fixture's signed attributes carry the manifest's ids",
+          arguments: MachineFileFixture.all.filter { !$0.encrypted })
+    func plainPayloadsCarryTheManifestIds(fixture: MachineFileFixture) throws {
+        let enc = try fixture.certificate().enc
+        let json = try #require(Data(base64Encoded: enc))
+        let root = try #require(try JSONSerialization.jsonObject(with: json) as? [String: Any])
+        let data = try #require(root["data"] as? [String: Any])
+        let attributes = try #require(data["attributes"] as? [String: Any])
+
+        #expect(data["id"] as? String == fixture.machineId)
+        #expect(attributes["license_id"] as? String == fixture.licenseId)
+        #expect(attributes["policy_id"] as? String == fixture.policyId)
+        #expect(attributes["heartbeat_status"] as? String == "NOT_STARTED")
+        #expect(attributes["last_heartbeat_at"] is NSNull && attributes["next_heartbeat_at"] is NSNull)
     }
 
     /// The claims are not merely parsed, they gate the result. Same file, same
@@ -126,7 +153,7 @@ struct MachineFileServerFixtureTests {
         guard let exp = claims.exp else { return }
 
         // Just inside the skew tolerance: still good.
-        let stillValid = try file.legacyVerifyWithClaims(
+        let stillValid = try file.verifyWithClaims(
             scheme: scheme, publicKey: publicKey,
             licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
             now: exp + LicenseFile.clockSkewToleranceSeconds
@@ -135,7 +162,7 @@ struct MachineFileServerFixtureTests {
 
         // One second past it: rejected.
         let error = checkoutError {
-            _ = try file.legacyVerifyWithClaims(
+            _ = try file.verifyWithClaims(
                 scheme: scheme, publicKey: publicKey,
                 licenseKey: fixture.licenseKey ?? "", fingerprint: fixture.fingerprint,
                 now: exp + LicenseFile.clockSkewToleranceSeconds + 1
