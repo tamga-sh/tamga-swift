@@ -36,7 +36,6 @@ final class LoopbackServer: @unchecked Sendable {
     }
 
     private let listenSocket: Int32
-    private let queue = DispatchQueue(label: "tamga.loopback")
     private let counterLock = NSLock()
     private var accepted = 0
     private var received = ""
@@ -103,13 +102,20 @@ final class LoopbackServer: @unchecked Sendable {
         }
         port = UInt16(bigEndian: boundAddress.sin_port)
 
-        queue.async { [listenSocket, weak self] in
+        // A dedicated thread, not a GCD queue: `accept` and `read` block, and
+        // several servers running at once (Swift Testing runs suites in parallel)
+        // would each pin a GCD worker. On a small CI runner that starves the pool
+        // the tests themselves need, which showed up as a hung iOS Simulator run.
+        let serve: @Sendable () -> Void = { [listenSocket, self] in
             let connection = accept(listenSocket, nil, nil)
             guard connection >= 0 else { return }
-            self?.record(connection)
+            self.record(connection)
             Self.respond(on: connection, behaviour: behaviour)
             close(connection)
         }
+        let thread = Thread(block: serve)
+        thread.name = "tamga.loopback"
+        thread.start()
     }
 
     /// Counts the connection and keeps what the client sent first.
