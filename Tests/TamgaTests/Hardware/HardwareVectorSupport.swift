@@ -28,17 +28,34 @@ enum HWVectors {
     /// Fails the run (a trap, never a silent drop) on an odd length or a pair that is not hex: a vector
     /// that decodes to other bytes than the file holds would make a test prove nothing.
     static func bytes(hex: String) -> [UInt8] {
+        guard let decoded = decodeHex(hex) else {
+            preconditionFailure("not even-length hexadecimal in a vector: \(hex.prefix(40))")
+        }
+        return decoded
+    }
+
+    /// The decision behind `bytes(hex:)`, as a pure function so it can be tested on every platform
+    /// (`#expect(processExitsWith:)` is unavailable on iOS). Every character must be one of
+    /// `0-9a-fA-F`, checked explicitly: `UInt8(_:radix:)` alone accepts a sign (`+f`, `-0`).
+    static func decodeHex(_ hex: String) -> [UInt8]? {
         let digits = Array(hex.utf8)
-        precondition(digits.count.isMultiple(of: 2), "odd-length hex in a vector: \(hex.prefix(40))")
+        guard digits.count.isMultiple(of: 2) else { return nil }
         var result: [UInt8] = []
+        result.reserveCapacity(digits.count / 2)
         for start in stride(from: 0, to: digits.count, by: 2) {
-            let pair = String(bytes: digits[start..<(start + 2)], encoding: .utf8) ?? ""
-            guard let byte = UInt8(pair, radix: 16) else {
-                preconditionFailure("non-hex pair at \(start) in a vector: \(hex.prefix(40))")
-            }
-            result.append(byte)
+            guard let high = nibble(digits[start]), let low = nibble(digits[start + 1]) else { return nil }
+            result.append(high << 4 | low)
         }
         return result
+    }
+
+    private static func nibble(_ digit: UInt8) -> UInt8? {
+        switch digit {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return digit - UInt8(ascii: "0")
+        case UInt8(ascii: "a")...UInt8(ascii: "f"): return digit - UInt8(ascii: "a") + 10
+        case UInt8(ascii: "A")...UInt8(ascii: "F"): return digit - UInt8(ascii: "A") + 10
+        default: return nil
+        }
     }
 
     /// Cases an SDK's types cannot express are skipped and counted here, as the vectors' README allows.
