@@ -283,8 +283,9 @@ struct LinuxTree: Decodable, Sendable, CustomStringConvertible {
     }()
 
     /// Builds the fake root: `dirs`, then `files`, then `symlinks`, exactly as the vectors' README says.
-    func materialise(under base: URL) throws -> URL {
-        let root = base.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    func materialise() throws -> URL {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent("tamga-hw-\(UUID().uuidString)")
+        let root = parent.appendingPathComponent("root", isDirectory: true)
         let manager = FileManager.default
         try manager.createDirectory(at: root, withIntermediateDirectories: true)
         for dir in dirs {
@@ -302,6 +303,11 @@ struct LinuxTree: Decodable, Sendable, CustomStringConvertible {
             try manager.createSymbolicLink(atPath: link.path, withDestinationPath: target)
         }
         return root
+    }
+
+    /// Removes a tree made by `materialise()` together with its unique parent directory.
+    static func discard(_ root: URL) {
+        try? FileManager.default.removeItem(at: root.deletingLastPathComponent())
     }
 
     private func write(_ data: Data, to url: URL) throws {

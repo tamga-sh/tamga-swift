@@ -25,13 +25,18 @@ enum HWVectors {
         try? decode(type, file)
     }
 
+    /// Fails the run (a trap, never a silent drop) on an odd length or a pair that is not hex: a vector
+    /// that decodes to other bytes than the file holds would make a test prove nothing.
     static func bytes(hex: String) -> [UInt8] {
+        let digits = Array(hex.utf8)
+        precondition(digits.count.isMultiple(of: 2), "odd-length hex in a vector: \(hex.prefix(40))")
         var result: [UInt8] = []
-        var index = hex.startIndex
-        while index < hex.endIndex {
-            let next = hex.index(index, offsetBy: 2)
-            if let byte = UInt8(hex[index..<next], radix: 16) { result.append(byte) }
-            index = next
+        for start in stride(from: 0, to: digits.count, by: 2) {
+            let pair = String(bytes: digits[start..<(start + 2)], encoding: .utf8) ?? ""
+            guard let byte = UInt8(pair, radix: 16) else {
+                preconditionFailure("non-hex pair at \(start) in a vector: \(hex.prefix(40))")
+            }
+            result.append(byte)
         }
         return result
     }

@@ -8,20 +8,29 @@ import Foundation
 /// capped: sysfs and procfs files are tiny, and a hostile or broken mount must
 /// not be able to make this allocate without bound. Bytes, not text, because a
 /// value is judged byte by byte.
+/// Test seam: returns an errno to fail a read of `path` with, or `nil` to read the real file. `EACCES`
+/// cannot be provoked portably with file modes (the CI Linux job runs as root), so tests inject it here.
+typealias HardwareFileFaults = @Sendable (String) -> Int32?
+
 enum HardwareFileIO {
     /// More than any sysfs attribute or `/proc/self/mountinfo` a real machine produces.
     static let maxBytes = 1 << 20
 
-    /// Maps an errno from a failed read onto the contract's reasons.
+    /// Maps an errno from a failed read onto the contract's reasons, literally: `EACCES` is
+    /// `permission-denied`, `ENOENT` is `missing`, and every other error (`EPERM`, `ENOTDIR`, `EIO`, ...)
+    /// is `io-error` carrying the OS code.
     static func reason(forErrno code: Int32) -> HardwareUnavailableReason {
         switch code {
-        case EACCES, EPERM: return .permissionDenied
-        case ENOENT, ENOTDIR: return .missing
+        case EACCES: return .permissionDenied
+        case ENOENT: return .missing
         default: return .ioError(code: code)
         }
     }
 
-    static func readBytes(_ path: String) -> Result<[UInt8], HardwareUnavailableReason> {
+    static func readBytes(
+        _ path: String, faults: HardwareFileFaults? = nil
+    ) -> Result<[UInt8], HardwareUnavailableReason> {
+        if let injected = faults?(path) { return .failure(reason(forErrno: injected)) }
         let descriptor = open(path, O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return .failure(reason(forErrno: errno)) }
         defer { close(descriptor) }
@@ -47,7 +56,10 @@ enum HardwareFileIO {
     /// hundreds), and a size cap silently drops the root mount, which would
     /// make the Linux default fall from `boot-disk-serial` to a weaker source.
     /// Returns the failure reason, or `nil` when the whole file was read.
-    static func forEachLine(_ path: String, _ body: ([UInt8]) -> Void) -> HardwareUnavailableReason? {
+    static func forEachLine(
+        _ path: String, faults: HardwareFileFaults? = nil, _ body: ([UInt8]) -> Void
+    ) -> HardwareUnavailableReason? {
+        if let injected = faults?(path) { return reason(forErrno: injected) }
         let descriptor = open(path, O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return reason(forErrno: errno) }
         defer { close(descriptor) }
@@ -79,8 +91,10 @@ enum HardwareFileIO {
 
     /// A file as an ordered-fallback candidate: a file that does not exist is
     /// absent; any other failure exists but is unusable.
-    static func candidate(_ path: String, normalise: ([UInt8]) -> HardwareRead) -> HardwareCandidate {
-        switch readBytes(path) {
+    static func candidate(
+        _ path: String, faults: HardwareFileFaults? = nil, normalise: ([UInt8]) -> HardwareRead
+    ) -> HardwareCandidate {
+        switch readBytes(path, faults: faults) {
         case .success(let bytes): return .present(normalise(bytes))
         case .failure(.missing): return .absent
         case .failure(let reason): return .present(.failure(reason))

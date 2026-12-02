@@ -143,7 +143,7 @@ Two ways to get a fingerprint, and the SDK never mixes them:
   licensing, where the machine is not the unit you license.
 
 ```swift
-// Off the main actor: detect() reads files or calls IOKit and blocks for a few milliseconds.
+// Off the main actor: detect() reads files or calls IOKit and blocks until they return.
 let fingerprint = try await Task.detached {
     try HardwareFingerprintDetector(namespace: accountUUID).detect()
 }.value
@@ -176,15 +176,24 @@ Default order: macOS `platform-uuid` then `smbios-serial`; Linux `boot-disk-seri
 `permanent-mac`, then `os-machine-id` (only if allowed). Everything is a local read: no network, no
 subprocess, no root, nothing written to disk, and only the namespaced SHA-256 leaves the machine.
 
-- **macOS** needs no privilege. A Virtualization.framework VM keeps its id when its bundle is copied.
-- **Linux** works unprivileged: the boot disk's serial from udev data or `/sys/class/nvme`, else a
-  burned-in non-USB NIC address. A VMware disk has no serial unless `disk.EnableUUID=TRUE` is set,
-  and a container has no udev, so there you get a weak MAC or `HardwareFingerprintError.noUsableSource`.
-  That is reported, never papered over with a weaker source.
+The platform facts below come from the plan's research of 2026-12-02 (an Ubuntu 6.8 VMware guest,
+read as an unprivileged user and inside a throwaway container, plus Apple's documentation). They are
+observations on those machines, not guarantees, and the reads are fast but not benchmarked: check
+your own targets.
+
+- **macOS** reads need no privilege (the CI macOS runner reads both sources). Per that research, a
+  Virtualization.framework VM keeps its id when its bundle is copied.
+- **Linux** reads use no privilege: the boot disk's serial from udev data or `/sys/class/nvme`, else a
+  burned-in non-USB NIC address. In the research, a VMware disk had no serial unless
+  `disk.EnableUUID=TRUE` was set, and a container had no udev, so there you get a weak MAC or
+  `HardwareFingerprintError.noUsableSource`. That is reported, never papered over with a weaker source.
 - **Root Linux services** can pin `smbios-system-uuid` (`.sources([.smbiosSystemUUID])`). The
   default never depends on privilege, so a root run and a user run agree.
 - **iOS** exposes no hardware id. The only source is `identifierForVendor` (`os-machine-id`), so the
-  default result is `noUsableSource`: opt in with `.allowOsInstallIds()` or use a custom id.
+  default result is `noUsableSource`: opt in with `.allowOsInstallIds()` or use a custom id. Off the
+  main thread, `detect()` blocks its thread while it reads that id on the main queue, so it
+  deadlocks if the main thread is waiting for the thread that called it (a semaphore or
+  `DispatchQueue.main.sync` around it). Never wait for `detect()` from the main thread.
 
 `metadata.fingerprint` is reserved for the SDK. Creating a machine (`createMachine`, and so
 `activateMachine`) whose own `metadata` already holds a top-level `fingerprint` key, with any value

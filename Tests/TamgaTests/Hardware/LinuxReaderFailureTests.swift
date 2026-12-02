@@ -3,57 +3,156 @@ import Testing
 
 @testable import Tamga
 
-/// `EACCES` and I/O failures cannot come from the shared vectors (tests may run as root and a
-/// manifest cannot hold them), so they are injected here with real files.
+/// `EACCES` and I/O failures cannot come from the shared vectors (a manifest cannot hold them), and file
+/// modes are no way to provoke them: root reads anything, and the CI Linux job runs as root. They are
+/// injected through the reader's `faults` seam so every one of these tests runs on every OS as any user.
 @Suite("Linux reader failure mapping")
 struct LinuxReaderFailureTests {
+    /// Fails every read whose path ends with one of the given suffixes with the given errno.
+    private func faults(_ errno: Int32, _ suffixes: String...) -> HardwareFileFaults {
+        { path in suffixes.contains { path.hasSuffix($0) } ? errno : nil }
+    }
+
     private func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tamga-hw-fail-\(UUID().uuidString)")
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent("tamga-hw-fail-\(UUID().uuidString)")
+        let root = parent.appendingPathComponent("root")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }
 
-    @Test("a file the process may not read is permission-denied")
-    func unreadableFileIsPermissionDenied() throws {
-        let root = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("sys/class/dmi/id/product_uuid")
-        try FileManager.default.createDirectory(
-            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("4c4c4544-0042-3510-8039-b7c04f594d32\n".utf8).write(to: file)
-        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
-        // root reads anything, so the denial cannot be provoked there.
-        guard geteuid() != 0 else { return }
-
-        #expect(LinuxFileReader(root: root.path).read(.smbiosSystemUUID) == .failure(.permissionDenied))
+    private func put(_ text: String, at path: String, in root: URL) throws {
+        let url = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
     }
 
-    @Test("a candidate that exists but cannot be read counts as unusable and falls through")
+    @Test("the errno mapping follows the contract literally: EACCES, ENOENT, and everything else is io-error")
+    func errnoMapping() {
+        #expect(HardwareFileIO.reason(forErrno: EACCES) == .permissionDenied)
+        #expect(HardwareFileIO.reason(forErrno: ENOENT) == .missing)
+        for code in [EPERM, ENOTDIR, EIO, EISDIR, ELOOP, ENOMEM, EMFILE] {
+            #expect(HardwareFileIO.reason(forErrno: code) == .ioError(code: code), "errno \(code)")
+        }
+    }
+
+    @Test("an injected EACCES on a pinned SMBIOS source is permission-denied, everywhere")
+    func injectedPermissionDenied() throws {
+        let root = try makeRoot()
+        defer { LinuxTree.discard(root) }
+        try put("4c4c4544-0042-3510-8039-b7c04f594d32\n", at: "sys/class/dmi/id/product_uuid", in: root)
+        let reader = LinuxFileReader(root: root.path, faults: faults(EACCES, "product_uuid", "product_serial"))
+
+        #expect(reader.read(.smbiosSystemUUID) == .failure(.permissionDenied))
+        #expect(reader.read(.smbiosSerial) == .failure(.permissionDenied))
+    }
+
+    @Test("EPERM and ENOTDIR are io-error with their code, not permission-denied or missing")
+    func otherErrorsAreIoError() throws {
+        let root = try makeRoot()
+        defer { LinuxTree.discard(root) }
+        try put("4c4c4544-0042-3510-8039-b7c04f594d32\n", at: "sys/class/dmi/id/product_uuid", in: root)
+
+        #expect(LinuxFileReader(root: root.path, faults: faults(EPERM, "product_uuid"))
+            .read(.smbiosSystemUUID) == .failure(.ioError(code: EPERM)))
+        #expect(LinuxFileReader(root: root.path, faults: faults(ENOTDIR, "product_uuid"))
+            .read(.smbiosSystemUUID) == .failure(.ioError(code: ENOTDIR)))
+        #expect(LinuxFileReader(root: root.path, faults: faults(EIO, "product_uuid"))
+            .read(.smbiosSystemUUID) == .failure(.ioError(code: EIO)))
+    }
+
+    @Test("an unreadable first candidate falls through, and its reason surfaces if nothing later is usable")
     func unreadableCandidateFallsThrough() throws {
         let root = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        // `/etc/machine-id` is a directory: it exists, and reading it fails with EISDIR.
+        defer { LinuxTree.discard(root) }
+        try put("ABCDEF0123456789\n", at: "var/lib/dbus/machine-id", in: root)
+        let denied = LinuxFileReader(root: root.path, faults: faults(EACCES, "etc/machine-id"))
+
+        #expect(denied.read(.osMachineID) == .success("abcdef0123456789"))
+
+        let both = LinuxFileReader(root: root.path, faults: faults(EACCES, "etc/machine-id"))
+        let broken = LinuxFileReader(root: root.path, faults: faults(EIO, "etc/machine-id", "dbus/machine-id"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("var/lib/dbus/machine-id"))
+        #expect(both.read(.osMachineID) == .failure(.permissionDenied))
+        #expect(broken.read(.osMachineID) == .failure(.ioError(code: EIO)))
+    }
+
+    @Test("an unreadable udev file falls through to the NVMe serial")
+    func unreadableUdevFallsThroughToNVMe() throws {
+        let tree = try #require(LinuxTree.all.first { $0.name == "disk-nvme-no-udev" })
+        let expected = try #require(tree.expect["boot-disk-serial"])
+        let root = try tree.materialise()
+        defer { LinuxTree.discard(root) }
+        try put("E:ID_SERIAL_SHORT=FROM-UDEV\n", at: "run/udev/data/b259:0", in: root)
+
+        let result = LinuxFileReader(root: root.path, faults: faults(EACCES, "udev/data/b259:0")).read(.bootDiskSerial)
+
+        #expect(expected.matches(result), "got \(result.summary)")
+    }
+
+    @Test("with nothing usable after it, the unreadable udev or dev file's reason surfaces")
+    func unreadableUdevOrDevReasonSurfaces() throws {
+        let tree = try #require(LinuxTree.all.first { $0.name == "disk-nvme-neither" })
+        let root = try tree.materialise()
+        defer { LinuxTree.discard(root) }
+        try put("E:ID_SERIAL_SHORT=X\n", at: "run/udev/data/b259:0", in: root)
+
+        #expect(LinuxFileReader(root: root.path, faults: faults(EACCES, "udev/data/b259:0"))
+            .read(.bootDiskSerial) == .failure(.permissionDenied))
+        #expect(LinuxFileReader(root: root.path, faults: faults(EIO, "nvme0n1/dev"))
+            .read(.bootDiskSerial) == .failure(.ioError(code: EIO)))
+    }
+
+    @Test("an unreadable mountinfo is reported, not skipped")
+    func unreadableMountinfo() throws {
+        let tree = try #require(LinuxTree.all.first { $0.name == "detect-all-sources-present" })
+        let root = try tree.materialise()
+        defer { LinuxTree.discard(root) }
+
+        #expect(LinuxFileReader(root: root.path, faults: faults(EACCES, "self/mountinfo"))
+            .read(.bootDiskSerial) == .failure(.permissionDenied))
+        #expect(LinuxFileReader(root: root.path, faults: faults(EIO, "self/mountinfo"))
+            .read(.bootDiskSerial) == .failure(.ioError(code: EIO)))
+    }
+
+    @Test("a NIC whose files cannot be read is skipped, never an error")
+    func unreadableNICIsSkipped() throws {
+        let tree = try #require(LinuxTree.all.first { $0.name == "detect-all-sources-present" })
+        let root = try tree.materialise()
+        defer { LinuxTree.discard(root) }
+
+        #expect(LinuxFileReader(root: root.path, faults: faults(EACCES, "eth0/address")).read(.permanentMAC)
+            == .failure(.missing))
+    }
+
+    /// Reading a directory fails with EISDIR in the real kernel: no injection, no root dependence.
+    @Test("a candidate that is a directory is an io-error with the OS code")
+    func directoryCandidateIsIoError() throws {
+        let root = try makeRoot()
+        defer { LinuxTree.discard(root) }
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent("etc/machine-id"), withIntermediateDirectories: true)
-        let fallback = root.appendingPathComponent("var/lib/dbus/machine-id")
-        try FileManager.default.createDirectory(
-            at: fallback.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("ABCDEF0123456789\n".utf8).write(to: fallback)
 
-        #expect(LinuxFileReader(root: root.path).read(.osMachineID) == .success("abcdef0123456789"))
+        #expect(LinuxFileReader(root: root.path).read(.osMachineID) == .failure(.ioError(code: EISDIR)))
+    }
 
-        try FileManager.default.removeItem(at: fallback)
-        guard case .failure(.ioError(let code)) = LinuxFileReader(root: root.path).read(.osMachineID) else {
-            Issue.record("expected an io-error from the unreadable first candidate")
-            return
-        }
-        #expect(code == EISDIR)
+    /// The one test that needs a real file mode. Root bypasses modes, so it is disabled, visibly, there.
+    @Test("a file the process may not read is permission-denied (real file mode)",
+          .enabled(if: geteuid() != 0, "root ignores file modes; the injected tests above cover the mapping"))
+    func realUnreadableFile() throws {
+        let root = try makeRoot()
+        defer { LinuxTree.discard(root) }
+        let file = root.appendingPathComponent("sys/class/dmi/id/product_uuid")
+        try put("4c4c4544-0042-3510-8039-b7c04f594d32\n", at: "sys/class/dmi/id/product_uuid", in: root)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+
+        #expect(LinuxFileReader(root: root.path).read(.smbiosSystemUUID) == .failure(.permissionDenied))
     }
 
     @Test("a file with no value at all is missing, and macOS-only sources are not on this platform")
     func missingAndNotOnThisPlatform() throws {
         let root = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
+        defer { LinuxTree.discard(root) }
         let reader = LinuxFileReader(root: root.path)
 
         #expect(reader.read(.smbiosSystemUUID) == .failure(.missing))
@@ -85,9 +184,8 @@ struct LinuxMountinfoSizeTests {
         #expect(Self.filler.utf8.count > 1_200_000)
 
         for placement in ["rootLast", "rootFirst"] {
-            let root = try tree.materialise(
-                under: FileManager.default.temporaryDirectory.appendingPathComponent("tamga-hw-big"))
-            defer { try? FileManager.default.removeItem(at: root) }
+            let root = try tree.materialise()
+            defer { LinuxTree.discard(root) }
             let file = root.appendingPathComponent("proc/self/mountinfo")
             let original = try String(contentsOf: file, encoding: .utf8)
             let combined = placement == "rootLast" ? Self.filler + original : original + Self.filler
@@ -177,8 +275,6 @@ struct RegistryPropertyTests {
 
 @Suite("Linux reader: input guards")
 struct LinuxInputGuardTests {
-    private static let namespaceBase = FileManager.default.temporaryDirectory.appendingPathComponent("tamga-hw-guard")
-
     private func tree(_ name: String) throws -> LinuxTree {
         try #require(LinuxTree.all.first { $0.name == name })
     }
@@ -196,8 +292,8 @@ struct LinuxInputGuardTests {
     func unicodeWhitespaceInMountinfo(_ space: String) throws {
         let tree = try tree("detect-all-sources-present")
         let expected = try #require(tree.expect["boot-disk-serial"])
-        let root = try tree.materialise(under: Self.namespaceBase)
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = try tree.materialise()
+        defer { LinuxTree.discard(root) }
         try overwrite(root, "proc/self/mountinfo", with: "36 35 8:1 /a\(space)b / rw - ext4 /dev/sda1 rw\n")
 
         let result = LinuxFileReader(root: root.path).read(.bootDiskSerial)
@@ -209,8 +305,8 @@ struct LinuxInputGuardTests {
           arguments: ["8:1/../x", "8:", ":1", "a:b", "8:1:2", "../..:1", "8 :1", "-1:0", "8:1\u{A0}"])
     func malformedDeviceNumber(_ number: String) throws {
         let tree = try tree("detect-all-sources-present")
-        let root = try tree.materialise(under: Self.namespaceBase)
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = try tree.materialise()
+        defer { LinuxTree.discard(root) }
         try overwrite(root, "proc/self/mountinfo", with: "36 35 \(number) / / rw - ext4 /dev/sda1 rw\n")
 
         #expect(LinuxFileReader(root: root.path).read(.bootDiskSerial) == .failure(.missing))
@@ -220,8 +316,8 @@ struct LinuxInputGuardTests {
     func traversalInDiskDevFile() throws {
         let tree = try tree("disk-nvme-no-udev")
         let expected = try #require(tree.expect["boot-disk-serial"])
-        let root = try tree.materialise(under: Self.namespaceBase)
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = try tree.materialise()
+        defer { LinuxTree.discard(root) }
         // `b0/../../x` would resolve to run/udev/x if the number were not validated.
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent("run/udev/data/b0"), withIntermediateDirectories: true)
@@ -241,36 +337,5 @@ struct LinuxInputGuardTests {
             if path.hasSuffix("nvme/nvme0/nvme0n1/dev") { return root.appendingPathComponent(path) }
         }
         return nil
-    }
-
-    @Test("an unreadable udev file counts as unusable and falls through to the NVMe serial")
-    func unreadableUdevFallsThroughToNVMe() throws {
-        let tree = try tree("disk-nvme-no-udev")
-        let expected = try #require(tree.expect["boot-disk-serial"])
-        let root = try tree.materialise(under: Self.namespaceBase)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let udev = root.appendingPathComponent("run/udev/data/b259:0")
-        try FileManager.default.createDirectory(at: udev.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("E:ID_SERIAL_SHORT=FROM-UDEV\n".utf8).write(to: udev)
-        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: udev.path)
-        guard geteuid() != 0 else { return }
-
-        let result = LinuxFileReader(root: root.path).read(.bootDiskSerial)
-
-        #expect(expected.matches(result), "got \(result.summary)")
-    }
-
-    @Test("nothing usable after an unreadable udev file reports its permission-denied")
-    func unreadableUdevReasonSurfaces() throws {
-        let tree = try tree("disk-nvme-neither")
-        let root = try tree.materialise(under: Self.namespaceBase)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let udev = root.appendingPathComponent("run/udev/data/b259:0")
-        try FileManager.default.createDirectory(at: udev.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("E:ID_SERIAL_SHORT=X\n".utf8).write(to: udev)
-        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: udev.path)
-        guard geteuid() != 0 else { return }
-
-        #expect(LinuxFileReader(root: root.path).read(.bootDiskSerial) == .failure(.permissionDenied))
     }
 }

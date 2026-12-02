@@ -1,11 +1,14 @@
 import Foundation
 
+@testable import Tamga
+
 /// Parsers for the buffers the Windows IOCTLs and `GetAdaptersAddresses`
 /// return (contract section 3.3, Windows 2 and 3). Every offset and count is
 /// checked against the buffer, with no integer overflow, before it is used.
 ///
-/// Swift has no Windows reader of its own; these are the shared, vector-tested
-/// parsers, kept so the same bytes give the same answer in every SDK.
+/// The Swift SDK has no Windows reader, so these reference parsers live in the test target: they are
+/// checked against the shared vectors and a seeded property test so the same bytes give the same
+/// answer as in every other SDK.
 enum HardwareWindowsBuffers {
     private static let descriptorHeaderLength = 36
     private static let serialOffsetPosition = 24
@@ -18,10 +21,10 @@ enum HardwareWindowsBuffers {
     /// The NUL-terminated string at `SerialNumberOffset` of a `STORAGE_DEVICE_DESCRIPTOR`.
     static func storageSerial(_ buffer: [UInt8]) -> HardwareRead {
         guard buffer.count >= descriptorHeaderLength else { return .failure(.missing) }
-        let offset = Int(uint32(buffer, at: serialOffsetPosition))
-        guard offset >= descriptorHeaderLength, offset < buffer.count,
-              let end = buffer[offset...].firstIndex(of: 0) else { return .failure(.missing) }
-        return HardwareFallback.serial(Array(buffer[offset..<end]))
+        let offset = UInt64(uint32(buffer, at: serialOffsetPosition))
+        guard offset >= UInt64(descriptorHeaderLength), offset < UInt64(buffer.count),
+              let end = buffer[Int(offset)...].firstIndex(of: 0) else { return .failure(.missing) }
+        return HardwareFallback.serial(Array(buffer[Int(offset)..<end]))
     }
 
     /// The lowest disk number (unsigned) of the counted extents of a `VOLUME_DISK_EXTENTS`, or `nil` for `missing`.

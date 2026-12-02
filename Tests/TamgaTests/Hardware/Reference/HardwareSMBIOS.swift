@@ -1,5 +1,7 @@
 import Foundation
 
+@testable import Tamga
+
 /// The three SMBIOS results the Windows reader needs, each already normalised
 /// and placeholder-gated.
 struct SMBIOSFields: Sendable {
@@ -13,8 +15,9 @@ struct SMBIOSFields: Sendable {
 /// checked against the table before it is read, and a structure that does not
 /// fit stops the walk and leaves its fields `missing`.
 ///
-/// Swift has no Windows reader of its own; this is the shared, vector-tested
-/// parser, kept so the same bytes give the same answer in every SDK.
+/// The Swift SDK has no Windows reader, so this reference parser lives in the test target: it is
+/// checked against the shared vectors and a seeded property test so the same bytes give the same
+/// answer as in every other SDK.
 enum HardwareSMBIOS {
     private static let endOfTable: UInt8 = 127
     private static let systemInformation: UInt8 = 1
@@ -25,9 +28,10 @@ enum HardwareSMBIOS {
     /// The `GetSystemFirmwareTable('RSMB')` buffer: an 8-byte header, then the table bounded by `Length`.
     static func fields(raw: [UInt8]) -> SMBIOSFields {
         guard raw.count >= rawHeaderLength else { return SMBIOSFields() }
-        let length = Int(raw[4]) | Int(raw[5]) << 8 | Int(raw[6]) << 16 | Int(raw[7]) << 24
-        let available = raw.count - rawHeaderLength
-        let end = rawHeaderLength + min(length, available)
+        // 64-bit arithmetic: shifting a byte into bit 24 of a 32-bit `Int` can go negative.
+        let length = UInt64(raw[4]) | UInt64(raw[5]) << 8 | UInt64(raw[6]) << 16 | UInt64(raw[7]) << 24
+        let available = UInt64(raw.count - rawHeaderLength)
+        let end = rawHeaderLength + Int(min(length, available))
         return fields(version: (Int(raw[1]), Int(raw[2])), table: Array(raw[rawHeaderLength..<end]))
     }
 

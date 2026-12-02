@@ -5,12 +5,6 @@ import Testing
 
 @Suite("Hardware vectors: Linux trees")
 struct HardwareLinuxTreeTests {
-    private static let base: URL = {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tamga-hw-trees-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
-
     @Test("the Linux tree manifests are loaded")
     func loaded() {
         #expect(LinuxTree.all.count == 109)
@@ -18,8 +12,8 @@ struct HardwareLinuxTreeTests {
 
     @Test("each source's Linux reader gives the manifest's result", arguments: LinuxTree.all)
     func sourceResults(_ tree: LinuxTree) throws {
-        let root = try tree.materialise(under: Self.base)
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = try tree.materialise()
+        defer { LinuxTree.discard(root) }
         let reader = LinuxFileReader(root: root.path)
 
         for (label, expect) in tree.expect {
@@ -32,8 +26,8 @@ struct HardwareLinuxTreeTests {
     @Test("detect() over each tree gives the manifest's outcome",
           arguments: LinuxTree.all.filter { !($0.detect ?? []).isEmpty })
     func detectOutcomes(_ tree: LinuxTree) throws {
-        let root = try tree.materialise(under: Self.base)
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = try tree.materialise()
+        defer { LinuxTree.discard(root) }
 
         for entry in tree.detect ?? [] {
             var pin: [FingerprintSource]?

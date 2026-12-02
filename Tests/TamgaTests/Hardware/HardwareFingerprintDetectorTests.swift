@@ -147,13 +147,14 @@ struct HardwareSmokeTests {
     }
 
     #if os(macOS)
-    /// The macOS CI log shows both sources reading (platform-uuid ok, smbios-serial ok), and a Mac
-    /// without privilege has both, so both are asserted rather than assumed.
-    @Test("macOS reads platform-uuid and smbios-serial without privilege")
+    /// `platform-uuid` exists on every Mac and VM. The serial does not (a Mac VM or a Mac without one has
+    /// none), so it is asserted only where the CI log showed it reading: the GitHub macOS runner.
+    @Test("macOS reads platform-uuid, and smbios-serial on the CI runner, without privilege")
     func macOSReadsBothSources() {
         let reader = PlatformReader()
+        let onRunner = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"
 
-        for source in [FingerprintSource.platformUUID, .smbiosSerial] {
+        for source in onRunner ? [FingerprintSource.platformUUID, .smbiosSerial] : [.platformUUID] {
             guard case .success(let value) = reader.read(source) else {
                 Issue.record("\(source.label) did not read on macOS")
                 continue

@@ -22,7 +22,7 @@ public struct HardwareFingerprintOptions: Equatable, Sendable {
 extension TamgaClient {
     /// Reads this machine's hardware fingerprint, namespaced by the account.
     ///
-    /// **Synchronous and blocking** (a few milliseconds of file reads or an
+    /// **Synchronous and blocking** (file reads or an
     /// IOKit call): call it off the main actor.
     ///
     /// - Throws: `HardwareFingerprintError.invalidNamespace` when neither

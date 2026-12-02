@@ -11,8 +11,13 @@ import Foundation
 /// products on one machine agree, and different vendors get different values.
 ///
 /// `detect()` is **synchronous and blocking**: it reads files or calls IOKit
-/// and takes a few milliseconds. Call it off the main actor (for example from
+/// and is typically fast (not benchmarked). Call it off the main actor (for example from
 /// a detached task) so it never stalls the UI.
+///
+/// **iOS:** `identifierForVendor` is main-actor isolated, so off the main thread `detect()` blocks its
+/// own thread while it reads it on the main queue. If the main thread is itself waiting for the thread
+/// that called `detect()` (a semaphore or `DispatchQueue.main.sync` around it), that deadlocks. Never
+/// wait for `detect()` from the main thread; called on the main thread it reads directly.
 ///
 /// ## Default order
 ///

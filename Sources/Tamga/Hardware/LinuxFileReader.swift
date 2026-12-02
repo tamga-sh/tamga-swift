@@ -12,9 +12,12 @@ import Foundation
 /// caller pins them, so a root run and a user run agree.
 struct LinuxFileReader: HardwareSourceReading {
     let root: String
+    private let faults: HardwareFileFaults?
 
-    init(root: String = "") {
+    /// - Parameter faults: a test seam that fails chosen reads with an errno (see `HardwareFileFaults`).
+    init(root: String = "", faults: HardwareFileFaults? = nil) {
         self.root = root
+        self.faults = faults
     }
 
     func read(_ source: FingerprintSource) -> HardwareRead {
@@ -24,11 +27,12 @@ struct LinuxFileReader: HardwareSourceReading {
         case .smbiosSystemUUID: return readUUID("/sys/class/dmi/id/product_uuid")
         case .smbiosSerial:
             return HardwareFallback.resolve(["product_serial", "board_serial"].map {
-                HardwareFileIO.candidate(path("/sys/class/dmi/id/\($0)"), normalise: HardwareFallback.serial)
+                HardwareFileIO.candidate(
+                    path("/sys/class/dmi/id/\($0)"), faults: faults, normalise: HardwareFallback.serial)
             })
         case .osMachineID:
             return HardwareFallback.resolve(["/etc/machine-id", "/var/lib/dbus/machine-id"].map {
-                HardwareFileIO.candidate(path($0), normalise: HardwareFallback.machineID)
+                HardwareFileIO.candidate(path($0), faults: faults, normalise: HardwareFallback.machineID)
             })
         case .platformUUID: return .failure(.notOnThisPlatform)
         }
@@ -37,7 +41,7 @@ struct LinuxFileReader: HardwareSourceReading {
     private func path(_ absolute: String) -> String { root + absolute }
 
     private func readUUID(_ absolute: String) -> HardwareRead {
-        switch HardwareFileIO.readBytes(path(absolute)) {
+        switch HardwareFileIO.readBytes(path(absolute), faults: faults) {
         case .success(let bytes): return HardwareFallback.uuidText(bytes)
         case .failure(let reason): return .failure(reason)
         }
@@ -66,7 +70,7 @@ struct LinuxFileReader: HardwareSourceReading {
     private func rootDeviceNumber() -> Result<String, HardwareUnavailableReason> {
         var found: [UInt8]?
         // Streamed, never size-capped: see `HardwareFileIO.forEachLine`.
-        let failure = HardwareFileIO.forEachLine(path("/proc/self/mountinfo")) { line in
+        let failure = HardwareFileIO.forEachLine(path("/proc/self/mountinfo"), faults: faults) { line in
             let fields = line.split(separator: 0x20, omittingEmptySubsequences: true)
             if fields.count >= 5, Array(fields[4]) == [UInt8(ascii: "/")] { found = Array(fields[2]) }
         }
@@ -105,11 +109,16 @@ struct LinuxFileReader: HardwareSourceReading {
 
     /// `ID_SERIAL_SHORT`, then `ID_SCSI_SERIAL`, from `/run/udev/data/b<maj>:<min>`.
     private func udevCandidates(ofDisk disk: String) -> [HardwareCandidate] {
-        guard case .success(let dev) = HardwareFileIO.readBytes(disk + "/dev") else { return [] }
+        let dev: [UInt8]
+        switch HardwareFileIO.readBytes(disk + "/dev", faults: faults) {
+        case .success(let bytes): dev = bytes
+        case .failure(.missing): return []
+        case .failure(let reason): return [.present(.failure(reason))]
+        }
         let number = Array(HardwareNormalise.trim(dev))
         guard Self.isDeviceNumber(number) else { return [] }
         let file = path("/run/udev/data/b" + HardwareNormalise.ascii(number))
-        switch HardwareFileIO.readBytes(file) {
+        switch HardwareFileIO.readBytes(file, faults: faults) {
         case .success(let bytes): return UdevText.candidates(in: bytes)
         case .failure(.missing): return []
         case .failure(let reason): return [.present(.failure(reason))]
@@ -123,7 +132,7 @@ struct LinuxFileReader: HardwareSourceReading {
         let name = Array((disk as NSString).lastPathComponent.utf8)
         guard let controller = Self.nvmeController(name) else { return .absent }
         return HardwareFileIO.candidate(
-            path("/sys/class/nvme/\(controller)/serial"), normalise: HardwareFallback.serial)
+            path("/sys/class/nvme/\(controller)/serial"), faults: faults, normalise: HardwareFallback.serial)
     }
 
     /// `nvme0n1` gives `nvme0`; anything else gives `nil`.
@@ -152,12 +161,12 @@ struct LinuxFileReader: HardwareSourceReading {
     /// `device/subsystem` symlink that does not end in `usb`, and a valid
     /// non-zero non-broadcast `address`. Any failing test skips the interface.
     private func eligibleMAC(ofInterface base: String) -> String? {
-        guard case .success(let assign) = HardwareFileIO.readBytes(base + "/addr_assign_type"),
+        guard case .success(let assign) = HardwareFileIO.readBytes(base + "/addr_assign_type", faults: faults),
               Array(HardwareNormalise.trim(assign)) == [UInt8(ascii: "0")],
               HardwareFileIO.linkTarget(base + "/device") != nil,
               let subsystem = HardwareFileIO.linkTarget(base + "/device/subsystem"),
               (subsystem as NSString).lastPathComponent != "usb",
-              case .success(let address) = HardwareFileIO.readBytes(base + "/address"),
+              case .success(let address) = HardwareFileIO.readBytes(base + "/address", faults: faults),
               let mac = HardwareNormalise.macText(address),
               HardwareNormalise.isUsableMAC(mac) else { return nil }
         return mac
