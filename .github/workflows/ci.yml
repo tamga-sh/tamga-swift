@@ -43,6 +43,9 @@ jobs:
       - name: Build & test with coverage
         run: swift test --enable-code-coverage
 
+      - name: Build the hardware-fingerprint example
+        run: swift build --package-path Examples/hwfp
+
       - name: Enforce coverage gate
         run: |
           set -eu
@@ -87,6 +90,10 @@ jobs:
 
       - name: Test
         run: swift test
+        timeout-minutes: 15
+
+      - name: Build the hardware-fingerprint example
+        run: swift build --package-path Examples/hwfp
         timeout-minutes: 15
 
   ios:

@@ -1,0 +1,101 @@
+import Foundation
+
+/// Detects a hardware fingerprint on the machine the process runs on.
+///
+/// ```swift
+/// let fingerprint = try HardwareFingerprintDetector(namespace: accountUUID).detect()
+/// let options = try CreateMachineOptions(hardwareFingerprint: fingerprint, licenseId: licenseId)
+/// ```
+///
+/// The fingerprint is namespaced by the Tamga **account UUID**: one vendor's
+/// products on one machine agree, and different vendors get different values.
+///
+/// `detect()` is **synchronous and blocking**: it reads files or calls IOKit
+/// and takes a few milliseconds. Call it off the main actor (for example from
+/// a detached task) so it never stalls the UI.
+///
+/// ## Default order
+///
+/// | Platform | Order (first usable source wins) |
+/// |---|---|
+/// | macOS | `platform-uuid`, `smbios-serial` |
+/// | Linux | `boot-disk-serial`, `permanent-mac`, `os-machine-id`* |
+/// | iOS | `os-machine-id`* |
+///
+/// \* Only with `allowOsInstallIds`. The default never depends on privilege,
+/// so a root run and a user run give the same fingerprint; Linux uses the
+/// SMBIOS UUID only when you pin it with `sources(_:)`.
+public struct HardwareFingerprintDetector: Sendable {
+    private let namespace: String
+    private let pinnedSources: [FingerprintSource]?
+    private let osInstallAllowed: Bool
+    private let reader: any HardwareSourceReading
+    private let defaultOrder: [FingerprintSource]
+
+    /// Creates a detector.
+    ///
+    /// - Parameter namespace: The Tamga account UUID, lowercase and hyphenated.
+    ///   Anything else makes `detect()` throw `HardwareFingerprintError.invalidNamespace`.
+    public init(namespace: String) {
+        self.init(namespace: namespace, reader: HardwarePlatform.reader,
+                  defaultOrder: HardwarePlatform.defaultOrder)
+    }
+
+    init(namespace: String, reader: any HardwareSourceReading, defaultOrder: [FingerprintSource],
+         pinnedSources: [FingerprintSource]? = nil, osInstallAllowed: Bool = false) {
+        self.namespace = namespace
+        self.reader = reader
+        self.defaultOrder = defaultOrder
+        self.pinnedSources = pinnedSources
+        self.osInstallAllowed = osInstallAllowed
+    }
+
+    /// Replaces the default order: only the listed sources are tried, in the given order.
+    ///
+    /// This is how a root Linux service picks `smbios-system-uuid`, and how an
+    /// app keeps using the source it saved at first activation.
+    public func sources(_ sources: [FingerprintSource]) -> HardwareFingerprintDetector {
+        HardwareFingerprintDetector(namespace: namespace, reader: reader, defaultOrder: defaultOrder,
+                                    pinnedSources: sources, osInstallAllowed: osInstallAllowed)
+    }
+
+    /// Accepts OS-install ids (`os-machine-id`). Off by default because a disk
+    /// image carries them to the clone.
+    public func allowOsInstallIds(_ allowed: Bool = true) -> HardwareFingerprintDetector {
+        HardwareFingerprintDetector(namespace: namespace, reader: reader, defaultOrder: defaultOrder,
+                                    pinnedSources: pinnedSources, osInstallAllowed: allowed)
+    }
+
+    /// Reads the machine and returns the first usable source's fingerprint.
+    ///
+    /// - Throws: `HardwareFingerprintError.invalidNamespace`, or
+    ///   `.noUsableSource` listing every source tried with its reason. It never
+    ///   falls back silently to a weaker source.
+    public func detect() throws -> HardwareFingerprint {
+        guard HardwareFingerprintHash.isValidNamespace(namespace) else {
+            throw HardwareFingerprintError.invalidNamespace
+        }
+
+        var attempts: [HardwareFingerprintError.SourceFailure] = []
+        for source in order {
+            switch reader.read(source) {
+            case .success(let value):
+                if let hash = HardwareFingerprintHash.compute(
+                    namespace: namespace, source: source, value: value) {
+                    return HardwareFingerprint(value: hash, source: source)
+                }
+                // The reader's value was refused by the hash rule (an embedded
+                // control character), which is the same condition as `missing`.
+                attempts.append(.init(source: source, reason: .missing))
+            case .failure(let reason):
+                attempts.append(.init(source: source, reason: reason))
+            }
+        }
+        throw HardwareFingerprintError.noUsableSource(attempts: attempts)
+    }
+
+    private var order: [FingerprintSource] {
+        let requested = pinnedSources ?? defaultOrder
+        return osInstallAllowed ? requested : requested.filter { $0 != .osMachineID }
+    }
+}
