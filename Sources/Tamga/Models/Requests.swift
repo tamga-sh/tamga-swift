@@ -87,7 +87,8 @@ public struct CreateMachineOptions: Equatable, Sendable {
     /// - Throws: `HardwareFingerprintMetadataError.reservedKey` if `metadata`
     ///   already holds the reserved `fingerprint` key.
     func requestBody() throws -> JSONValue {
-        let stamped = try HardwareFingerprintMetadata.merging(origin.metadataEntry, into: metadata)
+        let stamped = try HardwareFingerprintMetadata.merging(
+            origin.metadataEntry(forFingerprint: fingerprint), into: metadata)
         let attributes: [String: JSONValue] = [
             "fingerprint": .string(fingerprint),
             "name": name.map(JSONValue.string) ?? .null,

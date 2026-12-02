@@ -25,6 +25,6 @@ extension CreateMachineOptions {
             fingerprint: hardwareFingerprint.value, licenseId: licenseId, name: name, ip: ip,
             hostname: hostname, platform: platform, cores: cores, memory: memory, disk: disk,
             metadata: metadata)
-        self.origin = .hardware(hardwareFingerprint.source)
+        self.origin = .hardware(hardwareFingerprint.source, value: hardwareFingerprint.value)
     }
 }

@@ -32,7 +32,8 @@ public struct HardwareFingerprint: Hashable, Sendable, CustomStringConvertible, 
     /// - Throws: `HardwareFingerprintMetadataError.reservedKey` if `caller`
     ///   already holds a top-level `fingerprint` key.
     public func metadata(merging caller: [String: JSONValue]? = nil) throws -> [String: JSONValue] {
-        try HardwareFingerprintMetadata.merging(FingerprintOrigin.hardware(source).metadataEntry, into: caller)
+        try HardwareFingerprintMetadata.merging(
+            FingerprintOrigin.hardware(source, value: value).metadataEntry(forFingerprint: value), into: caller)
     }
 
     public var description: String {

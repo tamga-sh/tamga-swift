@@ -2,24 +2,28 @@ import Foundation
 
 /// How a machine's fingerprint was produced. Decides what the SDK writes under
 /// the reserved `metadata.fingerprint` key so the server can see it.
+///
+/// A detected origin is bound to the value it was made for. `CreateMachineOptions.fingerprint`
+/// is a public `var`, so options built from a detected fingerprint can later be given another
+/// string; claiming hardware provenance for that string would be wrong and, for a caller who
+/// edits it on purpose, forgeable. The claim holds only while the value still matches.
 enum FingerprintOrigin: Equatable, Sendable {
     /// A vendor-chosen string, for example from `TamgaFingerprint.compute`.
     case custom
-    /// Detected from the machine by `HardwareFingerprintDetector`.
-    case hardware(FingerprintSource)
+    /// Detected from the machine by `HardwareFingerprintDetector`, for exactly this value.
+    case hardware(FingerprintSource, value: String)
 
-    /// `{"scheme": "custom"}` or `{"scheme": "tamga-hw-v1", "source": ..., "strength": ...}`.
-    var metadataEntry: JSONValue {
-        switch self {
-        case .custom:
+    /// `{"scheme": "custom"}` or `{"scheme": "tamga-hw-v1", "source": ..., "strength": ...}`, for
+    /// the fingerprint string that is actually being sent.
+    func metadataEntry(forFingerprint fingerprint: String) -> JSONValue {
+        guard case .hardware(let source, let value) = self, value == fingerprint else {
             return .object(["scheme": .string("custom")])
-        case .hardware(let source):
-            return .object([
-                "scheme": .string(HardwareFingerprint.scheme),
-                "source": .string(source.label),
-                "strength": .string(source.strength.rawValue)
-            ])
         }
+        return .object([
+            "scheme": .string(HardwareFingerprint.scheme),
+            "source": .string(source.label),
+            "strength": .string(source.strength.rawValue)
+        ])
     }
 }
 

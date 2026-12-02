@@ -174,3 +174,103 @@ struct RegistryPropertyTests {
         #expect(texts.allSatisfy { !$0.contains("SECRET") })
     }
 }
+
+@Suite("Linux reader: input guards")
+struct LinuxInputGuardTests {
+    private static let namespaceBase = FileManager.default.temporaryDirectory.appendingPathComponent("tamga-hw-guard")
+
+    private func tree(_ name: String) throws -> LinuxTree {
+        try #require(LinuxTree.all.first { $0.name == name })
+    }
+
+    private func overwrite(_ root: URL, _ path: String, with text: String) throws {
+        let url = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+    }
+
+    /// mountinfo escapes only space, tab, newline and backslash, so a no-break space or any other
+    /// Unicode whitespace in a path is ordinary text and must not split a field. Fields split on 0x20 only.
+    @Test("a Unicode space inside a mountinfo path does not hide the root line",
+          arguments: ["\u{A0}", "\u{2003}", "\u{85}", "\u{2028}", "\u{3000}"])
+    func unicodeWhitespaceInMountinfo(_ space: String) throws {
+        let tree = try tree("detect-all-sources-present")
+        let expected = try #require(tree.expect["boot-disk-serial"])
+        let root = try tree.materialise(under: Self.namespaceBase)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try overwrite(root, "proc/self/mountinfo", with: "36 35 8:1 /a\(space)b / rw - ext4 /dev/sda1 rw\n")
+
+        let result = LinuxFileReader(root: root.path).read(.bootDiskSerial)
+
+        #expect(expected.matches(result), "got \(result.summary)")
+    }
+
+    @Test("a malformed maj:min in mountinfo is missing and is never turned into a path",
+          arguments: ["8:1/../x", "8:", ":1", "a:b", "8:1:2", "../..:1", "8 :1", "-1:0", "8:1\u{A0}"])
+    func malformedDeviceNumber(_ number: String) throws {
+        let tree = try tree("detect-all-sources-present")
+        let root = try tree.materialise(under: Self.namespaceBase)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try overwrite(root, "proc/self/mountinfo", with: "36 35 \(number) / / rw - ext4 /dev/sda1 rw\n")
+
+        #expect(LinuxFileReader(root: root.path).read(.bootDiskSerial) == .failure(.missing))
+    }
+
+    @Test("a disk's dev file that holds a path is ignored, so no udev file outside run/udev/data is read")
+    func traversalInDiskDevFile() throws {
+        let tree = try tree("disk-nvme-no-udev")
+        let expected = try #require(tree.expect["boot-disk-serial"])
+        let root = try tree.materialise(under: Self.namespaceBase)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // `b0/../../x` would resolve to run/udev/x if the number were not validated.
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("run/udev/data/b0"), withIntermediateDirectories: true)
+        try overwrite(root, "run/udev/x", with: "E:ID_SERIAL_SHORT=EVIL-SERIAL\n")
+        let dev = try #require(try diskDevFile(in: root))
+        try Data("0/../../x\n".utf8).write(to: dev)
+
+        let result = LinuxFileReader(root: root.path).read(.bootDiskSerial)
+
+        #expect(expected.matches(result), "got \(result.summary)")
+    }
+
+    /// The physical disk's `dev` file: the nvme0n1 directory of the fixture.
+    private func diskDevFile(in root: URL) throws -> URL? {
+        let enumerator = FileManager.default.enumerator(atPath: root.path)
+        while let path = enumerator?.nextObject() as? String {
+            if path.hasSuffix("nvme/nvme0/nvme0n1/dev") { return root.appendingPathComponent(path) }
+        }
+        return nil
+    }
+
+    @Test("an unreadable udev file counts as unusable and falls through to the NVMe serial")
+    func unreadableUdevFallsThroughToNVMe() throws {
+        let tree = try tree("disk-nvme-no-udev")
+        let expected = try #require(tree.expect["boot-disk-serial"])
+        let root = try tree.materialise(under: Self.namespaceBase)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let udev = root.appendingPathComponent("run/udev/data/b259:0")
+        try FileManager.default.createDirectory(at: udev.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("E:ID_SERIAL_SHORT=FROM-UDEV\n".utf8).write(to: udev)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: udev.path)
+        guard geteuid() != 0 else { return }
+
+        let result = LinuxFileReader(root: root.path).read(.bootDiskSerial)
+
+        #expect(expected.matches(result), "got \(result.summary)")
+    }
+
+    @Test("nothing usable after an unreadable udev file reports its permission-denied")
+    func unreadableUdevReasonSurfaces() throws {
+        let tree = try tree("disk-nvme-neither")
+        let root = try tree.materialise(under: Self.namespaceBase)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let udev = root.appendingPathComponent("run/udev/data/b259:0")
+        try FileManager.default.createDirectory(at: udev.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("E:ID_SERIAL_SHORT=X\n".utf8).write(to: udev)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: udev.path)
+        guard geteuid() != 0 else { return }
+
+        #expect(LinuxFileReader(root: root.path).read(.bootDiskSerial) == .failure(.permissionDenied))
+    }
+}
