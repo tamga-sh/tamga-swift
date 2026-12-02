@@ -30,6 +30,16 @@ enum HardwareFallback {
         return HardwarePlaceholder.isPlaceholder(value) ? .failure(.placeholder) : .success(value)
     }
 
+    /// A property read from the OS registry (an IOKit/CoreFoundation value, held
+    /// as `Any?` so this runs and is tested on every OS). Only a string is a
+    /// value. A string that holds a NUL, a lone surrogate (which Swift turns
+    /// into U+FFFD) or any other byte outside `0x20`-`0x7E` is `missing`: it is
+    /// never truncated at the NUL and never carried in a failure.
+    static func registryProperty(_ property: Any?, normalise: ([UInt8]) -> HardwareRead) -> HardwareRead {
+        guard let text = property as? String else { return .failure(.missing) }
+        return normalise(Array(text.utf8))
+    }
+
     static func serial(_ bytes: [UInt8]) -> HardwareRead { gate(HardwareNormalise.serial(bytes)) }
     static func machineID(_ bytes: [UInt8]) -> HardwareRead { gate(HardwareNormalise.machineID(bytes)) }
     static func uuidText(_ bytes: [UInt8]) -> HardwareRead { gate(HardwareNormalise.uuidText(bytes)) }

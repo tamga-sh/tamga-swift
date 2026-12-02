@@ -40,6 +40,43 @@ enum HardwareFileIO {
         return .success(Array(bytes.prefix(maxBytes)))
     }
 
+    /// Streams a file line by line (LF only) to `body`, reading it to the end.
+    ///
+    /// There is no cap on the file, only on one line. `/proc/self/mountinfo` is
+    /// the reason: it grows with the number of mounts (a container host has
+    /// hundreds), and a size cap silently drops the root mount, which would
+    /// make the Linux default fall from `boot-disk-serial` to a weaker source.
+    /// Returns the failure reason, or `nil` when the whole file was read.
+    static func forEachLine(_ path: String, _ body: ([UInt8]) -> Void) -> HardwareUnavailableReason? {
+        let descriptor = open(path, O_RDONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return reason(forErrno: errno) }
+        defer { close(descriptor) }
+
+        var line = [UInt8]()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = read(descriptor, &chunk, chunk.count)
+            if count < 0 {
+                if errno == EINTR { continue }
+                return reason(forErrno: errno)
+            }
+            if count == 0 { break }
+            for byte in chunk[0..<count] {
+                if byte == 0x0A {
+                    body(line)
+                    line.removeAll(keepingCapacity: true)
+                } else if line.count < maxLineBytes {
+                    line.append(byte)
+                }
+            }
+        }
+        if !line.isEmpty { body(line) }
+        return nil
+    }
+
+    /// One line, not the file: no real mountinfo line is near this long.
+    static let maxLineBytes = 1 << 20
+
     /// A file as an ordered-fallback candidate: a file that does not exist is
     /// absent; any other failure exists but is unusable.
     static func candidate(_ path: String, normalise: ([UInt8]) -> HardwareRead) -> HardwareCandidate {

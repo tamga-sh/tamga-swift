@@ -64,16 +64,13 @@ struct LinuxFileReader: HardwareSourceReading {
 
     /// `maj:min`: field 3 of the last mountinfo line whose field 5 is exactly `/`.
     private func rootDeviceNumber() -> Result<String, HardwareUnavailableReason> {
-        let bytes: [UInt8]
-        switch HardwareFileIO.readBytes(path("/proc/self/mountinfo")) {
-        case .success(let value): bytes = value
-        case .failure(let reason): return .failure(reason)
-        }
         var found: [UInt8]?
-        for line in bytes.split(separator: 0x0A) {
+        // Streamed, never size-capped: see `HardwareFileIO.forEachLine`.
+        let failure = HardwareFileIO.forEachLine(path("/proc/self/mountinfo")) { line in
             let fields = line.split(separator: 0x20, omittingEmptySubsequences: true)
             if fields.count >= 5, Array(fields[4]) == [UInt8(ascii: "/")] { found = Array(fields[2]) }
         }
+        if let failure { return .failure(failure) }
         guard let found, Self.isDeviceNumber(found) else { return .failure(.missing) }
         return .success(HardwareNormalise.ascii(found))
     }

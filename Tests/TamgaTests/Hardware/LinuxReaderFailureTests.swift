@@ -69,3 +69,108 @@ struct LinuxReaderFailureTests {
         }
     }
 }
+
+@Suite("Linux reader: mountinfo is streamed")
+struct LinuxMountinfoSizeTests {
+    private static let filler: String = (0..<20_000).map {
+        "\(1000 + $0) 28 0:\(100 + $0) / /mnt/volume-with-a-long-name-\($0) rw,relatime shared:\($0) - tmpfs tmpfs rw\n"
+    }.joined()
+
+    /// A 64 KiB cap once made another SDK silently fall from boot-disk-serial to permanent-mac on hosts
+    /// with ~700 mounts. The root mount here comes after more than a megabyte of other mounts.
+    @Test("the root mount is found after more than a megabyte of other mounts, and before them")
+    func rootMountPastAnyCap() throws {
+        let tree = try #require(LinuxTree.all.first { $0.name == "detect-all-sources-present" })
+        let expected = try #require(tree.expect["boot-disk-serial"])
+        #expect(Self.filler.utf8.count > 1_200_000)
+
+        for placement in ["rootLast", "rootFirst"] {
+            let root = try tree.materialise(
+                under: FileManager.default.temporaryDirectory.appendingPathComponent("tamga-hw-big"))
+            defer { try? FileManager.default.removeItem(at: root) }
+            let file = root.appendingPathComponent("proc/self/mountinfo")
+            let original = try String(contentsOf: file, encoding: .utf8)
+            let combined = placement == "rootLast" ? Self.filler + original : original + Self.filler
+            try Data(combined.utf8).write(to: file)
+
+            let result = LinuxFileReader(root: root.path).read(.bootDiskSerial)
+            #expect(expected.matches(result), "\(placement): got \(result.summary)")
+        }
+    }
+}
+
+@Suite("Registry property values")
+struct RegistryPropertyTests {
+    private let secret = "C02-SECRET-SERIAL"
+
+    @Test("only a clean string is a value; NUL, non-text and non-ASCII are missing, never truncated")
+    func registryProperty() {
+        let missing = HardwareRead.failure(.missing)
+        struct Case {
+            let name: String
+            let property: Any?
+            let expected: HardwareRead
+        }
+        let cases: [Case] = [
+            Case(name: "a clean serial", property: "C02XQ0FQJGH5", expected: .success("C02XQ0FQJGH5")),
+            Case(name: "embedded NUL is not cut at the NUL", property: "C02\u{0}SECRET", expected: missing),
+            Case(name: "NUL only", property: "\u{0}", expected: missing),
+            Case(name: "replacement character from invalid text", property: "C02\u{FFFD}SECRET", expected: missing),
+            Case(name: "non-ASCII letter", property: "C02\u{E9}SECRET", expected: missing),
+            Case(name: "control character", property: "C02\u{7}SECRET", expected: missing),
+            Case(name: "empty", property: "", expected: missing),
+            Case(name: "whitespace only", property: " \t ", expected: missing),
+            Case(name: "data, not a string", property: Data([0x41, 0x42]), expected: missing),
+            Case(name: "a number", property: 7, expected: missing),
+            Case(name: "nothing", property: nil, expected: missing)
+        ]
+        for vector in cases {
+            let result = HardwareFallback.registryProperty(vector.property, normalise: HardwareFallback.serial)
+            #expect(result == vector.expected, "\(vector.name)")
+        }
+    }
+
+    @Test("a registry UUID with trailing text is refused, and a placeholder is a placeholder")
+    func registryUUID() {
+        let uuid = HardwareFallback.registryProperty(
+            "4C4C4544-0042-3510-8039-B7C04F594D32", normalise: HardwareFallback.uuidText)
+        let trailing = HardwareFallback.registryProperty(
+            "4C4C4544-0042-3510-8039-B7C04F594D32\u{0}x", normalise: HardwareFallback.uuidText)
+        let filler = HardwareFallback.registryProperty(
+            "00000000-0000-0000-0000-000000000000", normalise: HardwareFallback.uuidText)
+
+        #expect(uuid == .success("4c4c4544-0042-3510-8039-b7c04f594d32"))
+        #expect(trailing == .failure(.missing))
+        #expect(filler == .failure(.placeholder))
+    }
+
+    @Test("a failing macOS-style read never puts the raw value into a result, an error or its text")
+    func redactionOnFailurePaths() {
+        let reads: [HardwareRead] = [
+            HardwareFallback.registryProperty("\(secret)\u{0}tail", normalise: HardwareFallback.serial),
+            HardwareFallback.registryProperty("\(secret)\u{E9}", normalise: HardwareFallback.serial),
+            HardwareFallback.registryProperty(Data(secret.utf8), normalise: HardwareFallback.serial),
+            HardwareFallback.registryProperty("none", normalise: HardwareFallback.serial)
+        ]
+        for read in reads {
+            guard case .failure = read else {
+                Issue.record("expected a failure")
+                continue
+            }
+            #expect(!String(describing: read).contains("SECRET"))
+        }
+
+        struct SecretReader: HardwareSourceReading {
+            let raw: String
+            func read(_ source: FingerprintSource) -> HardwareRead {
+                HardwareFallback.registryProperty(raw, normalise: HardwareFallback.serial)
+            }
+        }
+        let detector = HardwareFingerprintDetector(
+            namespace: testNamespace, platform: .macos, reader: SecretReader(raw: "\(secret)\u{0}"))
+        let failure = #expect(throws: HardwareFingerprintError.self) { try detector.detect() }
+        let texts = [String(describing: failure as Any), failure?.description ?? "", failure?.errorDescription ?? "",
+                     String(reflecting: failure as Any)]
+        #expect(texts.allSatisfy { !$0.contains("SECRET") })
+    }
+}

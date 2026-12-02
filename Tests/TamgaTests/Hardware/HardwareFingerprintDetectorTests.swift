@@ -128,6 +128,24 @@ struct HardwareSmokeTests {
         }
     }
 
+    /// What each source gives on the machine running the tests, by label and outcome only (never a
+    /// value). CI logs this so a source is only claimed to read when the log shows it.
+    @Test("each source on this machine gives a value or one reason, and the log says which")
+    func perSourceOutcomes() {
+        let reader = PlatformReader()
+        for source in FingerprintSource.allCases {
+            let outcome = reader.read(source)
+            switch outcome {
+            case .success(let value):
+                print("hardware smoke [\(HardwarePlatformKind.current.rawValue)] \(source.label): ok")
+                #expect(!value.isEmpty)
+            case .failure(let reason):
+                print("hardware smoke [\(HardwarePlatformKind.current.rawValue)] \(source.label): \(reason.wire)")
+            }
+            #expect(outcome == reader.read(source), "\(source.label) is not repeatable")
+        }
+    }
+
     #if os(macOS)
     @Test("macOS reads a hardware source without privilege")
     func macOSReadsAHardwareSource() throws {

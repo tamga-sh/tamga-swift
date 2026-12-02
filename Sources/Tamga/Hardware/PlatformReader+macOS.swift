@@ -39,10 +39,7 @@ struct PlatformReader: HardwareSourceReading {
             service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() else {
             return .failure(.missing)
         }
-        // The property is a CFString for both keys; any other CF type means
-        // this machine has no usable value.
-        guard let text = property as? String else { return .failure(.missing) }
-        return normalise(Array(text.utf8))
+        return HardwareFallback.registryProperty(property, normalise: normalise)
     }
 }
 #endif
