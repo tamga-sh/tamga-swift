@@ -3,7 +3,7 @@ import Testing
 
 @testable import Tamga
 
-/// A reader that answers from a table and records what it was asked.
+/// A reader that answers from a table.
 struct FakeReader: HardwareSourceReading {
     let answers: [FingerprintSource: HardwareRead]
 
@@ -14,131 +14,15 @@ struct FakeReader: HardwareSourceReading {
 
 let testNamespace = "0b1f3a52-8e2d-4c61-9a07-5d3c4e7b8f10"
 
+/// Behaviour the shared vectors do not pin: value semantics, redaction and the real machine.
 @Suite("HardwareFingerprintDetector")
 struct HardwareFingerprintDetectorTests {
     private func detector(
         _ answers: [FingerprintSource: HardwareRead],
-        order: [FingerprintSource] = [.platformUUID, .smbiosSerial, .osMachineID],
+        platform: HardwarePlatformKind = .macos,
         namespace: String = testNamespace
     ) -> HardwareFingerprintDetector {
-        HardwareFingerprintDetector(namespace: namespace, reader: FakeReader(answers: answers),
-                                    defaultOrder: order)
-    }
-
-    @Test("the first usable source in the default order wins")
-    func firstUsableWins() throws {
-        let result = try detector([
-            .platformUUID: .failure(.missing),
-            .smbiosSerial: .success("SER-1"),
-            .osMachineID: .success("never-reached")
-        ]).detect()
-
-        #expect(result.source == .smbiosSerial)
-        #expect(result.strength == .hardware)
-        #expect(result.value.count == 64)
-    }
-
-    @Test("pinning replaces the default order")
-    func pinningReplacesOrder() throws {
-        let result = try detector([
-            .platformUUID: .success("uuid"),
-            .smbiosSerial: .success("serial")
-        ]).sources([.smbiosSerial, .platformUUID]).detect()
-
-        #expect(result.source == .smbiosSerial)
-    }
-
-    @Test("an OS-install id is refused unless the caller opts in")
-    func osInstallIdsRefusedByDefault() throws {
-        let answers: [FingerprintSource: HardwareRead] = [.osMachineID: .success("abc")]
-
-        #expect(throws: HardwareFingerprintError.noUsableSource(attempts: [])) {
-            try detector(answers, order: [.osMachineID]).detect()
-        }
-        let allowed = try detector(answers, order: [.osMachineID]).allowOsInstallIds().detect()
-        #expect(allowed.source == .osMachineID)
-        #expect(allowed.strength == .osInstall)
-    }
-
-    @Test("no usable source lists every source tried with its reason")
-    func noUsableSourceListsEveryAttempt() {
-        let failure = #expect(throws: HardwareFingerprintError.self) {
-            try detector([
-                .platformUUID: .failure(.permissionDenied),
-                .smbiosSerial: .failure(.ioError(code: 5)),
-                .osMachineID: .failure(.placeholder)
-            ]).allowOsInstallIds().detect()
-        }
-
-        #expect(failure == .noUsableSource(attempts: [
-            .init(source: .platformUUID, reason: .permissionDenied),
-            .init(source: .smbiosSerial, reason: .ioError(code: 5)),
-            .init(source: .osMachineID, reason: .placeholder)
-        ]))
-        #expect(failure?.description.contains("platform-uuid: permission-denied") == true)
-        #expect(failure?.description.contains("smbios-serial: io-error (5)") == true)
-    }
-
-    @Test("a pin that is empty, duplicated or lists os-machine-id without the opt-in is an options error")
-    func invalidPins() {
-        let answers: [FingerprintSource: HardwareRead] = [
-            .platformUUID: .success("x"), .osMachineID: .success("y")
-        ]
-
-        #expect(throws: HardwareFingerprintError.invalidOptions(.emptyPin)) {
-            try detector(answers).sources([]).detect()
-        }
-        #expect(throws: HardwareFingerprintError.invalidOptions(.duplicateSource(.platformUUID))) {
-            try detector(answers).sources([.platformUUID, .smbiosSerial, .platformUUID]).detect()
-        }
-        #expect(throws: HardwareFingerprintError.invalidOptions(.osInstallIdNotAllowed)) {
-            try detector(answers).sources([.platformUUID, .osMachineID]).detect()
-        }
-    }
-
-    @Test("a pinned os-machine-id works once the caller opts in")
-    func pinnedOsInstallIdWithOptIn() throws {
-        let result = try detector([.osMachineID: .success("y")])
-            .sources([.osMachineID]).allowOsInstallIds().detect()
-
-        #expect(result.source == .osMachineID)
-    }
-
-    @Test("a valid pin that does not exist on this platform is tried and reported, not refused")
-    func pinnedSourceNotOnThisPlatform() {
-        let failure = #expect(throws: HardwareFingerprintError.self) {
-            try detector([:]).sources([.permanentMAC]).detect()
-        }
-
-        #expect(failure == .noUsableSource(attempts: [.init(source: .permanentMAC, reason: .notOnThisPlatform)]))
-    }
-
-    @Test("nothing to try gives an empty attempts list that carries not-on-this-platform itself")
-    func nothingToTry() {
-        let failure = #expect(throws: HardwareFingerprintError.self) {
-            try detector([.osMachineID: .success("y")], order: [.osMachineID]).detect()
-        }
-
-        #expect(failure == .noUsableSource(attempts: []))
-        #expect(failure?.reason == .notOnThisPlatform)
-        #expect(failure?.description.contains("not-on-this-platform") == true)
-    }
-
-    @Test("the namespace is checked before the pin, and both before any read")
-    func checksRunBeforeAnyRead() {
-        #expect(throws: HardwareFingerprintError.invalidNamespace) {
-            try detector([:], namespace: "acme").sources([]).detect()
-        }
-    }
-
-    @Test("a namespace that is not a lowercase hyphenated UUID is refused", arguments: [
-        "", "acme", "0B1F3A52-8E2D-4C61-9A07-5D3C4E7B8F10", "0b1f3a52-8e2d-4c61-9a07-5d3c4e7b8f1",
-        "0b1f3a528e2d4c619a075d3c4e7b8f10", "0b1f3a52-8e2d-4c61-9a07-5d3c4e7b8f1g"
-    ])
-    func invalidNamespaces(namespace: String) {
-        #expect(throws: HardwareFingerprintError.invalidNamespace) {
-            try detector([.platformUUID: .success("x")], namespace: namespace).detect()
-        }
+        HardwareFingerprintDetector(namespace: namespace, platform: platform, reader: FakeReader(answers: answers))
     }
 
     @Test("the same machine gives the same value, and another namespace gives another")
@@ -150,6 +34,15 @@ struct HardwareFingerprintDetectorTests {
 
         #expect(first == again)
         #expect(first.value != other.value)
+    }
+
+    @Test("builder methods return a new detector and leave the original alone")
+    func buildersAreValueSemantics() {
+        let base = detector([.platformUUID: .success("x"), .smbiosSerial: .success("y")])
+        let pinned = base.sources([.smbiosSerial])
+
+        #expect((try? base.detect())?.source == .platformUUID)
+        #expect((try? pinned.detect())?.source == .smbiosSerial)
     }
 
     @Test("a result and an error never show the raw value")
@@ -164,6 +57,54 @@ struct HardwareFingerprintDetectorTests {
             try detector([.platformUUID: .failure(.missing)]).detect()
         }
         #expect(failure.map { !String(describing: $0).contains(raw) } == true)
+    }
+
+    @Test("errors describe themselves without a value")
+    func errorDescriptions() {
+        #expect(HardwareFingerprintError.invalidNamespace.description.contains("UUID"))
+        #expect(HardwareFingerprintError.invalidOptions(.emptyPin).description.contains("empty"))
+        #expect(HardwareFingerprintError.invalidOptions(.duplicateSource(.permanentMAC)).description
+            .contains("permanent-mac"))
+        #expect(HardwareFingerprintError.invalidOptions(.osInstallIdNotAllowed).description
+            .contains("allowOsInstallIds"))
+        #expect(HardwareFingerprintError.noUsableSource(attempts: []).description.contains("not-on-this-platform"))
+        let listed = HardwareFingerprintError.noUsableSource(attempts: [
+            .init(source: .smbiosSerial, reason: .ioError(code: 5)),
+            .init(source: .platformUUID, reason: .missing)
+        ])
+        #expect(listed.description.contains("smbios-serial: io-error (5)"))
+        #expect(listed.description.contains("platform-uuid: missing"))
+        #expect(listed.errorDescription == listed.description)
+        #expect(listed.reason == nil)
+    }
+
+    @Test("every reason and source has a stable wire string")
+    func wireStrings() {
+        #expect(FingerprintSource.allCases.map(\.label) == [
+            "smbios-system-uuid", "smbios-serial", "platform-uuid", "boot-disk-serial", "permanent-mac",
+            "os-machine-id"
+        ])
+        #expect(FingerprintStrength.allCases.map(\.rawValue) == ["hardware", "hardware-weak", "os-install"])
+        #expect([HardwareUnavailableReason.notOnThisPlatform, .permissionDenied, .missing, .placeholder,
+                 .ioError(code: 1)].map(\.wire)
+            == ["not-on-this-platform", "permission-denied", "missing", "placeholder", "io-error"])
+    }
+
+    @Test("the client uses its account id as the namespace unless one is given")
+    func clientNamespace() {
+        let slugClient = TamgaClient.mocked(MockPerformer())
+
+        #expect(throws: HardwareFingerprintError.invalidNamespace) { try slugClient.detectFingerprint() }
+        #expect(throws: HardwareFingerprintError.invalidNamespace) {
+            try slugClient.detectFingerprint(HardwareFingerprintOptions(namespace: "Not-A-UUID"))
+        }
+        #expect(throws: HardwareFingerprintError.invalidOptions(.emptyPin)) {
+            try slugClient.detectFingerprint(HardwareFingerprintOptions(namespace: testNamespace, sources: []))
+        }
+        #expect(throws: HardwareFingerprintError.invalidOptions(.osInstallIdNotAllowed)) {
+            try slugClient.detectFingerprint(
+                HardwareFingerprintOptions(namespace: testNamespace, sources: [.osMachineID]))
+        }
     }
 }
 
@@ -180,19 +121,30 @@ struct HardwareSmokeTests {
             #expect(one == two)
             #expect(one.value.count == 64)
         case (.failure(let one), .failure(let two)):
-            #expect((one as? HardwareFingerprintError) == (two as? HardwareFingerprintError))
             #expect(one is HardwareFingerprintError)
+            #expect((one as? HardwareFingerprintError) == (two as? HardwareFingerprintError))
         default:
             Issue.record("detect() was not repeatable")
         }
     }
 
+    #if os(macOS)
+    @Test("macOS reads a hardware source without privilege")
+    func macOSReadsAHardwareSource() throws {
+        let result = try HardwareFingerprintDetector(namespace: testNamespace).detect()
+
+        #expect([FingerprintSource.platformUUID, .smbiosSerial].contains(result.source))
+        #expect(result.strength == .hardware)
+    }
+    #endif
+
     #if os(iOS)
-    @Test("iOS has no hardware source, so the default is noUsableSource")
+    @Test("iOS has no hardware source, so the default is noUsableSource with nothing tried")
     func iosDefaultIsNoUsableSource() {
-        #expect(throws: HardwareFingerprintError.noUsableSource(attempts: [])) {
+        let failure = #expect(throws: HardwareFingerprintError.self) {
             try HardwareFingerprintDetector(namespace: testNamespace).detect()
         }
+        #expect(failure == .noUsableSource(attempts: []))
     }
     #endif
 }

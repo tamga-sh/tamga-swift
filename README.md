@@ -194,6 +194,9 @@ including `null`, throws `HardwareFingerprintMetadataError.reservedKey` before a
 caller who already stored their own `fingerprint` metadata key must move it to another name. Keys such
 as `Fingerprint`, `fingerprints` or a nested `fingerprint` are not reserved.
 
+`fingerprint.metadata(merging:)` returns the activation metadata (your keys plus the reserved
+`fingerprint` entry) if you send it by another route, and throws the same error.
+
 A bad pin is refused before anything is read, as `HardwareFingerprintError.invalidOptions`: an empty
 list, a duplicate source, or `os-machine-id` without `allowOsInstallIds()`. A pinned source that
 simply does not exist here (say `platform-uuid` on Linux) is tried and reported as

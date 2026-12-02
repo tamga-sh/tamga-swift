@@ -1,15 +1,16 @@
 import Foundation
 
-/// The Linux reader: plain file reads under an injectable root.
+/// The Linux reader: plain file reads under one injectable root (contract section 3.3).
 ///
-/// It is not gated on `os(Linux)`, so the same code runs against fixture trees
-/// on macOS CI and on a developer's laptop. Only `PlatformReader` is
-/// platform-specific. Nothing here spawns a process or reaches the network.
+/// `root` is a prefix for `/sys`, `/run`, `/proc`, `/etc` and `/var`; it is
+/// empty on a real machine and a fixture directory in tests. The type is not
+/// gated on `os(Linux)`, so the same code runs against fixture trees on macOS
+/// CI and on a developer's laptop. Only `PlatformReader` is platform-specific.
+/// Nothing here spawns a process or reaches the network.
 ///
 /// Reads never depend on privilege: the SMBIOS sources are tried only when the
 /// caller pins them, so a root run and a user run agree.
 struct LinuxFileReader: HardwareSourceReading {
-    /// Prefix for every absolute path (`/proc`, `/sys`, `/run`, `/etc`, `/var`).
     let root: String
 
     init(root: String = "") {
@@ -20,133 +21,148 @@ struct LinuxFileReader: HardwareSourceReading {
         switch source {
         case .bootDiskSerial: return readBootDiskSerial()
         case .permanentMAC: return readPermanentMAC()
-        case .smbiosSystemUUID: return readFile("/sys/class/dmi/id/product_uuid", as: .uuid)
-        case .smbiosSerial: return readSMBIOSSerial()
-        case .osMachineID: return readMachineID()
+        case .smbiosSystemUUID: return readUUID("/sys/class/dmi/id/product_uuid")
+        case .smbiosSerial:
+            return HardwareFallback.resolve(["product_serial", "board_serial"].map {
+                HardwareFileIO.candidate(path("/sys/class/dmi/id/\($0)"), normalise: HardwareFallback.serial)
+            })
+        case .osMachineID:
+            return HardwareFallback.resolve(["/etc/machine-id", "/var/lib/dbus/machine-id"].map {
+                HardwareFileIO.candidate(path($0), normalise: HardwareFallback.machineID)
+            })
         case .platformUUID: return .failure(.notOnThisPlatform)
         }
     }
 
     private func path(_ absolute: String) -> String { root + absolute }
 
-    private func readFile(_ absolute: String, as kind: HardwareValueKind) -> HardwareRead {
-        switch HardwareFileIO.readText(path(absolute)) {
-        case .success(let text): return HardwareNormalise.accept(text, as: kind)
+    private func readUUID(_ absolute: String) -> HardwareRead {
+        switch HardwareFileIO.readBytes(path(absolute)) {
+        case .success(let bytes): return HardwareFallback.uuidText(bytes)
         case .failure(let reason): return .failure(reason)
         }
-    }
-
-    // MARK: - smbios-serial, os-machine-id
-
-    private func readSMBIOSSerial() -> HardwareRead {
-        // PENDING-VECTORS: which reason wins when both files fail is for the vectors to say.
-        let product = readFile("/sys/class/dmi/id/product_serial", as: .serial)
-        if case .success = product { return product }
-        let board = readFile("/sys/class/dmi/id/board_serial", as: .serial)
-        if case .success = board { return board }
-        return product
-    }
-
-    private func readMachineID() -> HardwareRead {
-        let primary = readFile("/etc/machine-id", as: .machineID)
-        if case .success = primary { return primary }
-        let fallback = readFile("/var/lib/dbus/machine-id", as: .machineID)
-        if case .success = fallback { return fallback }
-        return primary
     }
 
     // MARK: - boot-disk-serial
 
+    /// More hops than any real stack has; a symlink loop must not spin forever.
+    private static let maxChainSteps = 32
+
     private func readBootDiskSerial() -> HardwareRead {
-        let device: String
+        let number: String
         switch rootDeviceNumber() {
-        case .success(let value): device = value
+        case .success(let value): number = value
         case .failure(let reason): return .failure(reason)
         }
-        guard let disk = physicalDisk(forDeviceNumber: device) else { return .failure(.missing) }
-        return serial(ofDisk: disk)
+        let disk: String
+        switch physicalDisk(forDeviceNumber: number) {
+        case .success(let value): disk = value
+        case .failure(let reason): return .failure(reason)
+        }
+        return HardwareFallback.resolve(udevCandidates(ofDisk: disk) + [nvmeCandidate(ofDisk: disk)])
     }
 
-    /// `maj:min` of the filesystem mounted at `/`.
+    /// `maj:min`: field 3 of the last mountinfo line whose field 5 is exactly `/`.
     private func rootDeviceNumber() -> Result<String, HardwareUnavailableReason> {
-        switch HardwareFileIO.readText(path("/proc/self/mountinfo")) {
+        let bytes: [UInt8]
+        switch HardwareFileIO.readBytes(path("/proc/self/mountinfo")) {
+        case .success(let value): bytes = value
         case .failure(let reason): return .failure(reason)
-        case .success(let text):
-            var found: String?
-            for line in text.split(separator: "\n") {
-                let fields = line.split(separator: " ", omittingEmptySubsequences: true)
-                // PENDING-VECTORS: an overmounted `/` appears twice; the last line is the visible one.
-                if fields.count > 4, fields[4] == "/" { found = String(fields[2]) }
-            }
-            return found.map { .success($0) } ?? .failure(.missing)
         }
+        var found: [UInt8]?
+        for line in bytes.split(separator: 0x0A) {
+            let fields = line.split(separator: 0x20, omittingEmptySubsequences: true)
+            if fields.count >= 5, Array(fields[4]) == [UInt8(ascii: "/")] { found = Array(fields[2]) }
+        }
+        guard let found, Self.isDeviceNumber(found) else { return .failure(.missing) }
+        return .success(HardwareNormalise.ascii(found))
     }
 
-    /// Follows partitions up to their disk and dm/md devices down to their
-    /// first slave (bytewise) until a physical disk remains.
-    private func physicalDisk(forDeviceNumber number: String) -> String? {
-        var current = HardwareFileIO.resolved(path("/sys/dev/block/\(number)"))
-        guard HardwareFileIO.exists(current) else { return nil }
-        // A bound on the walk: real stacks are a handful deep, and a symlink
-        // cycle in a hostile tree must not loop forever.
-        for _ in 0..<16 {
+    /// `<digits>:<digits>`. It becomes part of a path, so nothing else is let through.
+    private static func isDeviceNumber(_ bytes: [UInt8]) -> Bool {
+        let parts = bytes.split(separator: UInt8(ascii: ":"), omittingEmptySubsequences: false)
+        return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && $0.allSatisfy { (0x30...0x39).contains($0) } }
+    }
+
+    /// Follows partitions up to their disk and dm/md devices down to their first
+    /// slave (bytewise), by marker and never by name, until a physical disk remains.
+    private func physicalDisk(forDeviceNumber number: String) -> Result<String, HardwareUnavailableReason> {
+        guard var current = HardwareFileIO.resolved(path("/sys/dev/block/\(number)")) else {
+            return .failure(.missing)
+        }
+        for _ in 0...Self.maxChainSteps {
             if HardwareFileIO.exists(current + "/partition") {
                 current = (current as NSString).deletingLastPathComponent
-                continue
-            }
-            guard case .success(let stacked) = HardwareFileIO.sortedEntries(current + "/slaves"),
-                  let first = stacked.first else { return current }
-            current = HardwareFileIO.resolved(current + "/slaves/" + first)
-        }
-        return nil
-    }
-
-    private func serial(ofDisk disk: String) -> HardwareRead {
-        if case .success(let device) = HardwareFileIO.readText(disk + "/dev") {
-            let number = device.trimmingCharacters(in: .whitespacesAndNewlines)
-            if case .success(let udev) = HardwareFileIO.readText(path("/run/udev/data/b\(number)")),
-               let serial = UdevText.serial(in: udev) {
-                return HardwareNormalise.accept(serial, as: .serial)
+            } else if HardwareFileIO.isDirectory(current + "/dm") || HardwareFileIO.isDirectory(current + "/md") {
+                guard let first = HardwareFileIO.sortedEntries(current + "/slaves")?.first,
+                      let next = HardwareFileIO.resolved(current + "/slaves/" + first) else {
+                    return .failure(.missing)
+                }
+                current = next
+            } else {
+                return .success(current)
             }
         }
-        // PENDING-VECTORS: how the NVMe controller is located from the disk.
-        let name = (disk as NSString).lastPathComponent
-        guard let controller = Self.nvmeController(ofDisk: name) else { return .failure(.missing) }
-        switch HardwareFileIO.readText(path("/sys/class/nvme/\(controller)/serial")) {
-        case .success(let text): return HardwareNormalise.accept(text, as: .serial)
-        case .failure(let reason): return .failure(reason)
+        return .failure(.ioError(code: ELOOP))
+    }
+
+    /// `ID_SERIAL_SHORT`, then `ID_SCSI_SERIAL`, from `/run/udev/data/b<maj>:<min>`.
+    private func udevCandidates(ofDisk disk: String) -> [HardwareCandidate] {
+        guard case .success(let dev) = HardwareFileIO.readBytes(disk + "/dev") else { return [] }
+        let number = Array(HardwareNormalise.trim(dev))
+        guard Self.isDeviceNumber(number) else { return [] }
+        let file = path("/run/udev/data/b" + HardwareNormalise.ascii(number))
+        switch HardwareFileIO.readBytes(file) {
+        case .success(let bytes): return UdevText.candidates(in: bytes)
+        case .failure(.missing): return []
+        case .failure(let reason): return [.present(.failure(reason))]
         }
     }
 
-    /// `nvme0n1` -> `nvme0`.
-    static func nvmeController(ofDisk name: String) -> String? {
-        guard name.hasPrefix("nvme"), let split = name.dropFirst(4).firstIndex(of: "n") else { return nil }
-        return String(name[name.startIndex..<split])
+    /// Only for a disk named exactly `nvme<N>n<M>`: `/sys/class/nvme/nvme<N>/serial`.
+    /// Multipath names such as `nvme0c1n1` have no fallback, and the parent
+    /// directory name is never used.
+    private func nvmeCandidate(ofDisk disk: String) -> HardwareCandidate {
+        let name = Array((disk as NSString).lastPathComponent.utf8)
+        guard let controller = Self.nvmeController(name) else { return .absent }
+        return HardwareFileIO.candidate(
+            path("/sys/class/nvme/\(controller)/serial"), normalise: HardwareFallback.serial)
+    }
+
+    /// `nvme0n1` gives `nvme0`; anything else gives `nil`.
+    static func nvmeController(_ name: [UInt8]) -> String? {
+        let prefix = Array("nvme".utf8)
+        guard name.starts(with: prefix) else { return nil }
+        let rest = name.dropFirst(prefix.count)
+        let parts = rest.split(separator: UInt8(ascii: "n"), omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        let isDigits = { (part: ArraySlice<UInt8>) in !part.isEmpty && part.allSatisfy { (0x30...0x39).contains($0) } }
+        guard isDigits(parts[0]), isDigits(parts[1]) else { return nil }
+        return "nvme" + HardwareNormalise.ascii(parts[0])
     }
 
     // MARK: - permanent-mac
 
     private func readPermanentMAC() -> HardwareRead {
-        guard case .success(let names) = HardwareFileIO.sortedEntries(path("/sys/class/net")) else {
-            return .failure(.missing)
-        }
+        guard let names = HardwareFileIO.sortedEntries(path("/sys/class/net")) else { return .failure(.missing) }
         for name in names where name != "lo" {
-            let base = path("/sys/class/net/\(name)")
-            guard isPermanentPhysical(base) else { continue }
-            guard case .success(let text) = HardwareFileIO.readText(base + "/address") else { continue }
-            let mac = HardwareNormalise.accept(text, as: .mac)
-            // PENDING-VECTORS: zero and broadcast addresses are excluded from the candidates.
-            if case .success = mac { return mac }
+            if let mac = eligibleMAC(ofInterface: path("/sys/class/net/\(name)")) { return .success(mac) }
         }
         return .failure(.missing)
     }
 
-    /// `addr_assign_type == 0`, a `device` link, and a device subsystem other than `usb`.
-    private func isPermanentPhysical(_ base: String) -> Bool {
-        guard case .success(let assign) = HardwareFileIO.readText(base + "/addr_assign_type"),
-              assign.trimmingCharacters(in: .whitespacesAndNewlines) == "0",
-              HardwareFileIO.exists(base + "/device") else { return false }
-        let subsystem = HardwareFileIO.resolved(base + "/device/subsystem")
-        return (subsystem as NSString).lastPathComponent != "usb"
+    /// A candidate needs `addr_assign_type` equal to `0`, a `device` symlink, a
+    /// `device/subsystem` symlink that does not end in `usb`, and a valid
+    /// non-zero non-broadcast `address`. Any failing test skips the interface.
+    private func eligibleMAC(ofInterface base: String) -> String? {
+        guard case .success(let assign) = HardwareFileIO.readBytes(base + "/addr_assign_type"),
+              Array(HardwareNormalise.trim(assign)) == [UInt8(ascii: "0")],
+              HardwareFileIO.linkTarget(base + "/device") != nil,
+              let subsystem = HardwareFileIO.linkTarget(base + "/device/subsystem"),
+              (subsystem as NSString).lastPathComponent != "usb",
+              case .success(let address) = HardwareFileIO.readBytes(base + "/address"),
+              let mac = HardwareNormalise.macText(address),
+              HardwareNormalise.isUsableMAC(mac) else { return nil }
+        return mac
     }
 }

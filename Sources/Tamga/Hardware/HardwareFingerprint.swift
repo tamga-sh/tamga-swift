@@ -22,6 +22,19 @@ public struct HardwareFingerprint: Hashable, Sendable, CustomStringConvertible, 
         self.source = source
     }
 
+    /// The activation metadata for this fingerprint: the caller's keys unchanged
+    /// plus `fingerprint = {scheme, source, strength}`.
+    ///
+    /// `createMachine` writes this for you when the options came from
+    /// `CreateMachineOptions(hardwareFingerprint:...)`; call it to see or send
+    /// the metadata by another route.
+    ///
+    /// - Throws: `HardwareFingerprintMetadataError.reservedKey` if `caller`
+    ///   already holds a top-level `fingerprint` key.
+    public func metadata(merging caller: [String: JSONValue]? = nil) throws -> [String: JSONValue] {
+        try HardwareFingerprintMetadata.merging(FingerprintOrigin.hardware(source).metadataEntry, into: caller)
+    }
+
     public var description: String {
         "HardwareFingerprint(source: \(source.label), strength: \(strength.rawValue))"
     }

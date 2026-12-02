@@ -14,7 +14,7 @@ struct PlatformReader: HardwareSourceReading {
             // last app is removed.
             return .failure(.missing)
         }
-        return HardwareNormalise.accept(vendorID.uuidString, as: .machineID)
+        return HardwareFallback.machineID(Array(vendorID.uuidString.utf8))
     }
 
     /// `UIDevice` is main-actor isolated. `detect()` is meant to run off the

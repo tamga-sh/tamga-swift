@@ -2,11 +2,12 @@ import Foundation
 
 /// Small, bounded, errno-aware file reads for the Linux reader.
 ///
-/// `Data(contentsOf:)` and `String(contentsOfFile:)` collapse every failure
-/// into one `CocoaError`, which loses the distinction the contract draws
-/// between `permission-denied`, `missing` and `io-error`, so this goes to
-/// `open(2)` directly. Reads are capped: sysfs and procfs files are tiny, and a
-/// hostile or broken mount must not be able to make this allocate without bound.
+/// `Data(contentsOf:)` collapses every failure into one `CocoaError`, which
+/// loses the distinction the contract draws between `permission-denied`,
+/// `missing` and `io-error`, so this goes to `open(2)` directly. Reads are
+/// capped: sysfs and procfs files are tiny, and a hostile or broken mount must
+/// not be able to make this allocate without bound. Bytes, not text, because a
+/// value is judged byte by byte.
 enum HardwareFileIO {
     /// More than any sysfs attribute or `/proc/self/mountinfo` a real machine produces.
     static let maxBytes = 1 << 20
@@ -20,8 +21,7 @@ enum HardwareFileIO {
         }
     }
 
-    /// The file's bytes as text.
-    static func readText(_ path: String) -> Result<String, HardwareUnavailableReason> {
+    static func readBytes(_ path: String) -> Result<[UInt8], HardwareUnavailableReason> {
         let descriptor = open(path, O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return .failure(reason(forErrno: errno)) }
         defer { close(descriptor) }
@@ -37,37 +37,43 @@ enum HardwareFileIO {
             if count == 0 { break }
             bytes.append(contentsOf: chunk[0..<count])
         }
-        // Not valid UTF-8 means no legitimate identifier: treat it as no value.
-        guard let text = String(bytes: bytes.prefix(maxBytes), encoding: .utf8) else {
-            return .failure(.missing)
+        return .success(Array(bytes.prefix(maxBytes)))
+    }
+
+    /// A file as an ordered-fallback candidate: a file that does not exist is
+    /// absent; any other failure exists but is unusable.
+    static func candidate(_ path: String, normalise: ([UInt8]) -> HardwareRead) -> HardwareCandidate {
+        switch readBytes(path) {
+        case .success(let bytes): return .present(normalise(bytes))
+        case .failure(.missing): return .absent
+        case .failure(let reason): return .present(.failure(reason))
         }
-        return .success(text)
     }
 
     /// Entry names of a directory, in bytewise order.
-    static func sortedEntries(_ path: String) -> Result<[String], HardwareUnavailableReason> {
-        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: path) else {
-            return .failure(directoryReason(path))
-        }
-        return .success(entries.sorted { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) })
+    static func sortedEntries(_ path: String) -> [String]? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: path) else { return nil }
+        return entries.sorted { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }
     }
 
-    /// The path with every symlink resolved.
-    static func resolved(_ path: String) -> String {
-        URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+    /// The path with every symlink resolved, or `nil` if it does not exist.
+    static func resolved(_ path: String) -> String? {
+        guard let real = realpath(path, nil) else { return nil }
+        defer { free(real) }
+        return String(cString: real)
     }
 
     static func exists(_ path: String) -> Bool {
         FileManager.default.fileExists(atPath: path)
     }
 
-    /// `contentsOfDirectory` does not surface errno, so classify with a probe.
-    private static func directoryReason(_ path: String) -> HardwareUnavailableReason {
-        let handle = opendir(path)
-        if let handle {
-            closedir(handle)
-            return .ioError(code: EIO)
-        }
-        return reason(forErrno: errno)
+    static func isDirectory(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// The text a symlink holds, or `nil` if the path is not a symlink.
+    static func linkTarget(_ path: String) -> String? {
+        try? FileManager.default.destinationOfSymbolicLink(atPath: path)
     }
 }

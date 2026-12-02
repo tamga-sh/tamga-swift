@@ -134,7 +134,12 @@ let package = Package(
                 // and offline proofs v2, byte-identical to the copies in
                 // docs/plans/2026-11-30-security-hardening/vectors. Produced by
                 // that folder's gen_vectors.py, never by this repo.
-                .copy("Fixtures/Vectors")
+                .copy("Fixtures/Vectors"),
+                // The shared hardware-fingerprint vectors (scheme tamga-hw-v1),
+                // byte-identical to the frozen copy in
+                // docs/plans/2026-12-02-hardware-fingerprint/vectors. Produced by
+                // that folder's generate/, never by this repo.
+                .copy("Fixtures/Hardware")
             ]
         ),
     ] + objcTargets

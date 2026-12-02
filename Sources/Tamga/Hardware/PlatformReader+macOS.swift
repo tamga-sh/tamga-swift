@@ -9,14 +9,17 @@ import IOKit
 struct PlatformReader: HardwareSourceReading {
     func read(_ source: FingerprintSource) -> HardwareRead {
         switch source {
-        case .platformUUID: return Self.expertDeviceProperty("IOPlatformUUID", as: .uuid)
-        case .smbiosSerial: return Self.expertDeviceProperty("IOPlatformSerialNumber", as: .serial)
+        case .platformUUID: return Self.expertDeviceProperty("IOPlatformUUID", normalise: HardwareFallback.uuidText)
+        case .smbiosSerial:
+            return Self.expertDeviceProperty("IOPlatformSerialNumber", normalise: HardwareFallback.serial)
         case .smbiosSystemUUID, .bootDiskSerial, .permanentMAC, .osMachineID:
             return .failure(.notOnThisPlatform)
         }
     }
 
-    private static func expertDeviceProperty(_ key: String, as kind: HardwareValueKind) -> HardwareRead {
+    private static func expertDeviceProperty(
+        _ key: String, normalise: ([UInt8]) -> HardwareRead
+    ) -> HardwareRead {
         // SAFETY: IOServiceMatching returns a +1 CFMutableDictionary that
         // IOServiceGetMatchingService consumes (it releases the dictionary
         // whether or not it finds a service), so the dictionary is not released
@@ -39,7 +42,7 @@ struct PlatformReader: HardwareSourceReading {
         // The property is a CFString for both keys; any other CF type means
         // this machine has no usable value.
         guard let text = property as? String else { return .failure(.missing) }
-        return HardwareNormalise.accept(text, as: kind)
+        return normalise(Array(text.utf8))
     }
 }
 #endif

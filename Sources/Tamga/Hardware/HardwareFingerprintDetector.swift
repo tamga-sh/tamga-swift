@@ -30,22 +30,21 @@ public struct HardwareFingerprintDetector: Sendable {
     private let pinnedSources: [FingerprintSource]?
     private let osInstallAllowed: Bool
     private let reader: any HardwareSourceReading
-    private let defaultOrder: [FingerprintSource]
+    private let platform: HardwarePlatformKind
 
     /// Creates a detector.
     ///
     /// - Parameter namespace: The Tamga account UUID, lowercase and hyphenated.
     ///   Anything else makes `detect()` throw `HardwareFingerprintError.invalidNamespace`.
     public init(namespace: String) {
-        self.init(namespace: namespace, reader: HardwarePlatform.reader,
-                  defaultOrder: HardwarePlatform.defaultOrder)
+        self.init(namespace: namespace, platform: .current, reader: PlatformReader())
     }
 
-    init(namespace: String, reader: any HardwareSourceReading, defaultOrder: [FingerprintSource],
+    init(namespace: String, platform: HardwarePlatformKind, reader: any HardwareSourceReading,
          pinnedSources: [FingerprintSource]? = nil, osInstallAllowed: Bool = false) {
         self.namespace = namespace
+        self.platform = platform
         self.reader = reader
-        self.defaultOrder = defaultOrder
         self.pinnedSources = pinnedSources
         self.osInstallAllowed = osInstallAllowed
     }
@@ -55,14 +54,14 @@ public struct HardwareFingerprintDetector: Sendable {
     /// This is how a root Linux service picks `smbios-system-uuid`, and how an
     /// app keeps using the source it saved at first activation.
     public func sources(_ sources: [FingerprintSource]) -> HardwareFingerprintDetector {
-        HardwareFingerprintDetector(namespace: namespace, reader: reader, defaultOrder: defaultOrder,
+        HardwareFingerprintDetector(namespace: namespace, platform: platform, reader: reader,
                                     pinnedSources: sources, osInstallAllowed: osInstallAllowed)
     }
 
     /// Accepts OS-install ids (`os-machine-id`). Off by default because a disk
     /// image carries them to the clone.
     public func allowOsInstallIds(_ allowed: Bool = true) -> HardwareFingerprintDetector {
-        HardwareFingerprintDetector(namespace: namespace, reader: reader, defaultOrder: defaultOrder,
+        HardwareFingerprintDetector(namespace: namespace, platform: platform, reader: reader,
                                     pinnedSources: pinnedSources, osInstallAllowed: allowed)
     }
 
@@ -81,6 +80,11 @@ public struct HardwareFingerprintDetector: Sendable {
 
         var attempts: [HardwareFingerprintError.SourceFailure] = []
         for source in order {
+            // A source the platform does not implement is reported, never read.
+            guard platform.implemented.contains(source) else {
+                attempts.append(.init(source: source, reason: .notOnThisPlatform))
+                continue
+            }
             switch reader.read(source) {
             case .success(let value):
                 if let hash = HardwareFingerprintHash.compute(
@@ -115,6 +119,7 @@ public struct HardwareFingerprintDetector: Sendable {
     /// `os-machine-id` when it is not allowed.
     private var order: [FingerprintSource] {
         if let pinnedSources { return pinnedSources }
-        return osInstallAllowed ? defaultOrder : defaultOrder.filter { $0 != .osMachineID }
+        let order = platform.defaultOrder
+        return osInstallAllowed ? order : order.filter { $0 != .osMachineID }
     }
 }
