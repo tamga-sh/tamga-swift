@@ -4,6 +4,6 @@ version: 1
 builder:
   configs:
     - platform: macos-spm
-      swift_version: "6.0"
+      swift_version: "6.2"
     - platform: ios
-      swift_version: "6.0"
+      swift_version: "6.2"

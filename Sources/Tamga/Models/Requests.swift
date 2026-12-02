@@ -36,9 +36,21 @@ public struct CreateMachineOptions: Equatable, Sendable {
     /// policy limit. Not bytes -- see `memory`.
     public var disk: Int64?
     /// Arbitrary metadata.
+    ///
+    /// The top-level key `fingerprint` is reserved for the SDK, which writes
+    /// how the fingerprint was derived under it when the machine is created.
+    /// Creating a machine with that key already present throws
+    /// `HardwareFingerprintMetadataError.reservedKey` before any request is sent.
     public var metadata: [String: JSONValue]?
 
+    /// How `fingerprint` was produced, which decides what the SDK writes under
+    /// `metadata.fingerprint`. A plain string is a vendor-chosen ("custom") one.
+    var origin: FingerprintOrigin = .custom
+
     /// Creates options for a machine.
+    ///
+    /// A plain string fingerprint is recorded as `{"scheme": "custom"}` under
+    /// `metadata.fingerprint` when the machine is created.
     public init(
         fingerprint: String,
         licenseId: String,
@@ -71,7 +83,12 @@ public struct CreateMachineOptions: Equatable, Sendable {
     ///
     /// `metadata` defaults to an empty object rather than null, matching the
     /// rest of the SDK fleet.
-    var requestBody: JSONValue {
+    ///
+    /// - Throws: `HardwareFingerprintMetadataError.reservedKey` if `metadata`
+    ///   already holds the reserved `fingerprint` key.
+    func requestBody() throws -> JSONValue {
+        let stamped = try HardwareFingerprintMetadata.merging(
+            origin.metadataEntry(forFingerprint: fingerprint), into: metadata)
         let attributes: [String: JSONValue] = [
             "fingerprint": .string(fingerprint),
             "name": name.map(JSONValue.string) ?? .null,
@@ -81,7 +98,7 @@ public struct CreateMachineOptions: Equatable, Sendable {
             "cores": cores.map { .int(Int64($0)) } ?? .null,
             "memory": memory.map(JSONValue.int) ?? .null,
             "disk": disk.map(JSONValue.int) ?? .null,
-            "metadata": .object(metadata ?? [:])
+            "metadata": .object(stamped)
         ]
         return .object([
             "data": .object([

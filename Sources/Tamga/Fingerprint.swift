@@ -22,7 +22,9 @@ import Foundation
 /// shares its board serial and MAC with every sibling, a container has neither,
 /// and a replaced motherboard changes both under a user who did nothing wrong.
 /// No default is right for both a desktop app and a Kubernetes sidecar, so the
-/// caller picks the components and this canonicalises them.
+/// caller picks the components and this canonicalises them. Hardware
+/// *detection*, with one source per fingerprint and a stated strength, is a
+/// separate opt-in: see `HardwareFingerprintDetector`.
 ///
 /// **It does not Unicode-normalise, and that is a constraint rather than an
 /// oversight.** Foundation offers `precomposedStringWithCanonicalMapping` and

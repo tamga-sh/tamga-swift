@@ -31,17 +31,32 @@ jobs:
         uses: maxim-lobanov/setup-xcode@v1
         timeout-minutes: 10
         with:
-          xcode-version: "16.4"
+          xcode-version: "26.2"
 
-      - name: Install SwiftLint
+      # Pinned release, verified against its published SHA-256, instead of
+      # `brew install swiftlint`, which installs whatever Homebrew serves that
+      # day and so changes the lint rules under an unchanged tree.
+      - name: Install SwiftLint 0.65.1
         timeout-minutes: 10
-        run: brew install swiftlint
+        run: |
+          set -eu
+          curl -fsSL -o "$RUNNER_TEMP/swiftlint.zip" \
+            https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip
+          echo "c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0  $RUNNER_TEMP/swiftlint.zip" \
+            | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/swiftlint.zip" -d "$RUNNER_TEMP/swiftlint"
+          echo "$RUNNER_TEMP/swiftlint" >> "$GITHUB_PATH"
 
       - name: Lint
-        run: swiftlint lint --strict
+        run: |
+          swiftlint --version
+          swiftlint lint --strict
 
       - name: Build & test with coverage
         run: swift test --enable-code-coverage
+
+      - name: Build the hardware-fingerprint example
+        run: swift build --package-path Examples/hwfp
 
       - name: Enforce coverage gate
         run: |
@@ -66,9 +81,10 @@ jobs:
   # runs on swift-crypto, which is portable, so Linux is a supported platform
   # and has to be built and tested like one.
   #
-  # The container is pinned to swift:6.1 rather than 6.0 because swift-crypto's
-  # transitive swift-asn1 dependency requires Swift tools 6.1. Xcode 16.4,
-  # pinned above, ships Swift 6.1.2, so both jobs build against the same
+  # The container is pinned to swift:6.2 because swift-crypto 5.x declares
+  # Swift 6.2 as its minimum and this package's manifest is
+  # swift-tools-version 6.2. Xcode 26.2, pinned above, ships Swift 6.2.3, so
+  # both jobs build against the same
   # language version.
   #
   # No coverage gate here, matching the iOS job: the macOS job owns that
@@ -77,7 +93,7 @@ jobs:
     name: Linux (swift build + swift test)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: swift:6.1-jammy
+    container: swift:6.2-jammy
     steps:
       - uses: actions/checkout@v7
 
@@ -89,6 +105,10 @@ jobs:
         run: swift test
         timeout-minutes: 15
 
+      - name: Build the hardware-fingerprint example
+        run: swift build --package-path Examples/hwfp
+        timeout-minutes: 15
+
   ios:
     name: iOS Simulator (xcodebuild test)
     runs-on: macos-15
@@ -96,16 +116,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Pinned to 16.4, not an earlier version: confirmed directly (see
+      # Pinned to 26.2 (Swift 6.2, which swift-crypto 5.x requires), and not
+      # just any Xcode 26: confirmed directly (see
       # "Create an iOS Simulator device" below) that not every Xcode
       # version's own documented default Simulator SDK is actually
-      # installed as a runtime on GitHub's runner images -- 16.4's default
-      # (iOS 18.5) is confirmed present on this image's manifest.
+      # installed as a runtime on GitHub's runner images -- 26.2's default
+      # (iOS 26.2) is listed on this image's manifest (macos-15 readme).
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         timeout-minutes: 10
         with:
-          xcode-version: "16.4"
+          xcode-version: "26.2"
 
       - name: Create an iOS Simulator device
         id: sim

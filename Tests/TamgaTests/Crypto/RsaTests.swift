@@ -62,6 +62,28 @@ struct RsaTests {
         #expect(!Rsa.verifyPkcs1(publicKeyDER: malformed, message: message, signature: signature))
     }
 
+    /// The 3.x heap corruption (GHSA-8q93-f6xh-4f6f) only showed after many
+    /// parse failures: 2000 sequential malformed parses aborted the process with
+    /// `nanov2_guard_corruption_detected`, while one parse did not. A single
+    /// malformed key proves nothing about it, so this repeats the failure.
+    @Test("2000 sequential malformed public keys neither crash nor verify")
+    func repeatedMalformedKeysDoNotCorruptTheHeap() {
+        let message = Data("payload".utf8)
+        let signature = Data(repeating: 0, count: 256)
+        let malformedKeys = [
+            Data([0x01, 0x02, 0x03]),
+            Data([0x30, 0x03, 0x02, 0x01, 0x00]),
+            Data([0x30, 0x82, 0xFF, 0xFF, 0x02, 0x01, 0x00]),
+            Data(repeating: 0x30, count: 64)
+        ]
+        var accepted = 0
+        for index in 0..<2000 where Rsa.verifyPkcs1(
+            publicKeyDER: malformedKeys[index % malformedKeys.count], message: message, signature: signature) {
+            accepted += 1
+        }
+        #expect(accepted == 0)
+    }
+
     /// `Rsa.importPublicKey` enforces 2048 bits through the dependency's
     /// `keySizeInBits`. swift-crypto before 4.5.2 derived that figure from the
     /// modulus byte length, so a 2041-bit modulus padded into 256 bytes could

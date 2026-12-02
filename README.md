@@ -42,7 +42,7 @@ Then add the `Tamga` product to your target:
 )
 ```
 
-Requires a Swift 6.0 toolchain, macOS 13+ or iOS 16+.
+Requires a Swift 6.2 toolchain (Xcode 26 or newer), macOS 13+ or iOS 16+.
 
 ## Quickstart
 
@@ -131,6 +131,124 @@ response body chose. `downloadArtifact` therefore requires `http` or `https` (ca
 `URL` does not normalise the scheme) plus a host, and throws `TamgaError.malformedResponse`
 otherwise. The raw `Artifact.redirectURL` string is **not** checked; validate it yourself if you
 use it instead of `ArtifactDownload.url`.
+
+## Machine fingerprints
+
+Two ways to get a fingerprint, and the SDK never mixes them:
+
+- **Hardware** (`HardwareFingerprintDetector`): the SDK reads one hardware source, hashes it with
+  your account UUID, and tells you which source it used and how strong it is.
+- **Custom** (`TamgaFingerprint.compute`, above): you choose the components. Use this for
+  containers, Kubernetes (use a deployment id), auto-scaling groups, CI runners and per-user
+  licensing, where the machine is not the unit you license.
+
+```swift
+// Off the main actor: detect() reads files or calls IOKit and blocks until they return.
+let fingerprint = try await Task.detached {
+    try HardwareFingerprintDetector(namespace: accountUUID).detect()
+}.value
+
+// Writes metadata.fingerprint = {scheme, source, strength}; other metadata keys pass through.
+let options = CreateMachineOptions(hardwareFingerprint: fingerprint, licenseId: licenseId)
+let activation = try await client.activateMachine(options)
+
+// Keep fingerprint.source.label in your config and pin it from then on.
+let pinned = HardwareFingerprintDetector(namespace: accountUUID).sources([fingerprint.source])
+```
+
+`client.detectFingerprint()` does the same with the client's account id as the namespace; that id
+must be the account **UUID**. A slug is refused with `HardwareFingerprintError.invalidNamespace`,
+because one app using the slug and another the UUID would turn one machine into two seats. Pass
+`HardwareFingerprintOptions(namespace:)` if your client is configured with a slug.
+
+### Sources
+
+| Label | Strength | Where |
+|---|---|---|
+| `platform-uuid` | `hardware` | macOS `IOPlatformUUID` |
+| `smbios-serial` | `hardware` | macOS `IOPlatformSerialNumber`; Linux, pinned only |
+| `smbios-system-uuid` | `hardware` | Linux, pinned only (root-only file) |
+| `boot-disk-serial` | `hardware` | Linux |
+| `permanent-mac` | `hardware-weak` | Linux |
+| `os-machine-id` | `os-install` | Linux `/etc/machine-id`, iOS `identifierForVendor` |
+
+Default order: macOS `platform-uuid` then `smbios-serial`; Linux `boot-disk-serial`, then
+`permanent-mac`, then `os-machine-id` (only if allowed). Everything is a local read: no network, no
+subprocess, no root, nothing written to disk, and only the namespaced SHA-256 leaves the machine.
+
+The platform facts below come from the plan's research of 2026-12-02 (an Ubuntu 6.8 VMware guest,
+read as an unprivileged user and inside a throwaway container, plus Apple's documentation). They are
+observations on those machines, not guarantees, and the reads are fast but not benchmarked: check
+your own targets.
+
+- **macOS** reads need no privilege (the CI macOS runner reads both sources). Per that research, a
+  Virtualization.framework VM keeps its id when its bundle is copied.
+- **Linux** reads use no privilege: the boot disk's serial from udev data or `/sys/class/nvme`, else a
+  burned-in non-USB NIC address. In the research, a VMware disk had no serial unless
+  `disk.EnableUUID=TRUE` was set, and a container had no udev, so there you get a weak MAC or
+  `HardwareFingerprintError.noUsableSource`. That is reported, never papered over with a weaker source.
+- **Root Linux services** can pin `smbios-system-uuid` (`.sources([.smbiosSystemUUID])`). The
+  default never depends on privilege, so a root run and a user run agree.
+- **iOS** exposes no hardware id. The only source is `identifierForVendor` (`os-machine-id`), so the
+  default result is `noUsableSource`: opt in with `.allowOsInstallIds()` or use a custom id. Off the
+  main thread, `detect()` blocks its thread while it reads that id on the main queue, so it
+  deadlocks if the main thread is waiting for the thread that called it (a semaphore or
+  `DispatchQueue.main.sync` around it). Never wait for `detect()` from the main thread.
+
+`metadata.fingerprint` is reserved for the SDK. Creating a machine (`createMachine`, and so
+`activateMachine`) whose own `metadata` already holds a top-level `fingerprint` key, with any value
+including `null`, throws `HardwareFingerprintMetadataError.reservedKey` before any request is sent.
+**This is a behaviour change in 1.6.0 for the plain string path too:**
+`CreateMachineOptions(fingerprint:licenseId:)` now records `{"scheme": "custom"}` under that key, so a
+caller who already stored their own `fingerprint` metadata key must move it to another name. Keys such
+as `Fingerprint`, `fingerprints` or a nested `fingerprint` are not reserved.
+
+`fingerprint.metadata(merging:)` returns the activation metadata (your keys plus the reserved
+`fingerprint` entry) if you send it by another route, and throws the same error.
+
+A bad pin is refused before anything is read, as `HardwareFingerprintError.invalidOptions`: an empty
+list, a duplicate source, or `os-machine-id` without `allowOsInstallIds()`. A pinned source that
+simply does not exist here (say `platform-uuid` on Linux) is tried and reported as
+`not-on-this-platform`. Where there is nothing to try at all (iOS without the opt-in, or a platform
+with no source), `noUsableSource` has an empty attempts list and `error.reason` is
+`.notOnThisPlatform`.
+
+### OS-install ids are refused by default
+
+`/etc/machine-id` and `identifierForVendor` are copied along with a disk image, so a clone gets the
+same fingerprint and shares one seat. `allowOsInstallIds()` accepts them and the result then reports
+`strength == .osInstall`. Pinning `.osMachineID` without it is an `invalidOptions` error, so a saved
+label of `os-machine-id` needs the opt-in again. The server flags a fingerprint below the policy minimum; it does not refuse
+it.
+
+### Adopting detection on an installed base
+
+Nothing here changes a fingerprint that is already registered, and the only way to break an existing
+activation is to start sending a **different value** for a machine that is already activated: the
+server then sees a new machine, takes a second seat, and a full licence answers
+`MACHINE_LIMIT_EXCEEDED`.
+
+1. **Existing installs keep their stored fingerprint.** Do not replace it with `detect()` output on
+   upgrade. Persist the fingerprint you activated with, and reuse it.
+2. **Use `detect()` for new activations only.**
+3. **To migrate an installed base** (for example to close the cloning hole for machines already in
+   the field), activate the new fingerprint first and delete the old machine after it succeeds, so
+   the licence never drops to zero seats. That briefly needs one free seat: raise the overage
+   allowance or release a seat beforehand.
+4. **The SDK never rewrites or "upgrades" a fingerprint silently, and `detect()` never reads a stored
+   one.** The fingerprint is always your explicit input.
+
+### Pinning, offline use and privacy
+
+1. On first activation, store `fingerprint.source.label` in your config.
+2. Detect with `.sources([savedSource])` from then on. That stops a later source switch (a disk that
+   gains a serial) without weakening clone resistance, because the value is always re-read.
+
+A cached `.machine` file lets a clone run offline until its `exp`. Give cached files a bounded
+`ttl` (7 to 30 days is typical).
+
+The value never contains a raw serial, UUID or MAC, and neither `description` nor any error does
+either. The example in `Examples/hwfp` prints `<fingerprint hex> <source label>`.
 
 ## Fingerprint canonicalisation
 
@@ -571,10 +689,10 @@ deliberate boundaries, not oversights.
 
 **Left to your application**
 
-- **Machine fingerprints.** No SDK in the fleet *generates* one — choosing what identifies a
-  machine is a product decision, not a library one (a cloned VM template shares its hardware ids, a
-  container has none, a replaced motherboard changes them). Producing stable, device-specific
-  components is still yours. Turning them into one canonical string is not: see
+- **Machine fingerprints in containers and fleets.** Hardware detection is opt-in and has no answer
+  for a container, a Kubernetes pod or an auto-scaled instance (a cloned VM template shares its
+  hardware ids, a container has none): use a deployment id with `TamgaFingerprint.compute` there.
+  See [Machine fingerprints](#machine-fingerprints) and
   [Fingerprint canonicalisation](#fingerprint-canonicalisation).
 - **Embedding the account public key.** Rotation and key-id handling are no longer yours: pass a
   `[TamgaSigningKey]` compiled into your build to the offline verifiers and they select the key the

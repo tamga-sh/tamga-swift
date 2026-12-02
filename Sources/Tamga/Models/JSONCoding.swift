@@ -30,7 +30,7 @@ enum TamgaJSONCoding {
 /// (an `NSObject` subclass) isn't `Sendable`-audited by the SDK, even though
 /// this particular usage pattern (configure once, never mutate, read-only
 /// after) is safe -- confirmed by building under this package's
-/// `swift-tools-version:6.0` Swift 6 language mode.
+/// `swift-tools-version:6.2` Swift 6 language mode.
 nonisolated(unsafe) private let iso8601FormatterWithFractionalSeconds: ISO8601DateFormatter = {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
