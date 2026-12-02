@@ -41,6 +41,22 @@ struct HardwareVectorTests {
         #expect(HWVectors.load(HashFile.self, "hardware-fingerprint.json")?.vectors.count ?? 0 > 20)
     }
 
+    // MARK: - The vector hex decoder
+
+    @Test("hex decoding accepts exactly 0-9a-fA-F pairs")
+    func hexDecoderAcceptsOnlyHexPairs() {
+        #expect(HWVectors.decodeHex("") == [])
+        #expect(HWVectors.decodeHex("00ff7F80aB") == [0x00, 0xFF, 0x7F, 0x80, 0xAB])
+    }
+
+    /// Removing the odd-length check, or letting `UInt8(_:radix:)` accept a sign, must fail a test.
+    /// A death test (`#expect(processExitsWith:)`) is unavailable on iOS, so the decision is a pure function.
+    @Test("hex decoding rejects odd lengths, signs, spaces, non-hex and non-ASCII",
+          arguments: ["f", "abc", "+f", "-0", "+0-1", "0 ", " 0", "zz", "0g", "0x", "é0", "00\u{0}0", "０１"])
+    func hexDecoderRejects(_ bad: String) {
+        #expect(HWVectors.decodeHex(bad) == nil, "\(bad.debugDescription)")
+    }
+
     // MARK: - Placeholders
 
     @Test("is_placeholder gives the vector's verdict", arguments: PlaceholderFile.load?.cases ?? [])

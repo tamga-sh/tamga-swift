@@ -1,5 +1,9 @@
 import Foundation
 
+/// Test seam: returns an errno to fail a read of `path` with, or `nil` to read the real file. `EACCES`
+/// cannot be provoked portably with file modes (the CI Linux job runs as root), so tests inject it here.
+typealias HardwareFileFaults = @Sendable (String) -> Int32?
+
 /// Small, bounded, errno-aware file reads for the Linux reader.
 ///
 /// `Data(contentsOf:)` collapses every failure into one `CocoaError`, which
@@ -8,10 +12,6 @@ import Foundation
 /// capped: sysfs and procfs files are tiny, and a hostile or broken mount must
 /// not be able to make this allocate without bound. Bytes, not text, because a
 /// value is judged byte by byte.
-/// Test seam: returns an errno to fail a read of `path` with, or `nil` to read the real file. `EACCES`
-/// cannot be provoked portably with file modes (the CI Linux job runs as root), so tests inject it here.
-typealias HardwareFileFaults = @Sendable (String) -> Int32?
-
 enum HardwareFileIO {
     /// More than any sysfs attribute or `/proc/self/mountinfo` a real machine produces.
     static let maxBytes = 1 << 20

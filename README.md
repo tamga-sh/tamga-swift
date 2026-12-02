@@ -181,7 +181,7 @@ read as an unprivileged user and inside a throwaway container, plus Apple's docu
 observations on those machines, not guarantees, and the reads are fast but not benchmarked: check
 your own targets.
 
-- **macOS** reads need no privilege (the CI macOS runner reads both sources). Per that research, a
+- **macOS** reads need no privilege. Per that research, a
   Virtualization.framework VM keeps its id when its bundle is copied.
 - **Linux** reads use no privilege: the boot disk's serial from udev data or `/sys/class/nvme`, else a
   burned-in non-USB NIC address. In the research, a VMware disk had no serial unless
