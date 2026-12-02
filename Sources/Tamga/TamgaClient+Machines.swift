@@ -24,8 +24,15 @@ extension TamgaClient {
     /// That is a re-activation rather than a failure -- see
     /// `reactivateMachine(_:scope:)`, which resolves it into the machine it
     /// names.
+    ///
+    /// **The SDK records how the fingerprint was derived** under the reserved
+    /// `metadata.fingerprint` key: `{"scheme": "custom"}` for a plain string,
+    /// `{scheme, source, strength}` for a detected one. A caller whose own
+    /// `metadata` already holds a top-level `fingerprint` key is refused with
+    /// `HardwareFingerprintMetadataError.reservedKey` before any request is
+    /// sent; every other key passes through unchanged.
     public func createMachine(_ options: CreateMachineOptions) async throws -> Machine {
-        let data = try await transport.postJSON(["machines"], body: options.requestBody)
+        let data = try await transport.postJSON(["machines"], body: try options.requestBody())
         return Machine.fromResource(
             try Self.decode(DataEnvelope<MachineAttributes>.self, from: data).data)
     }

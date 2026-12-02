@@ -31,7 +31,7 @@ jobs:
         uses: maxim-lobanov/setup-xcode@v1
         timeout-minutes: 10
         with:
-          xcode-version: "16.4"
+          xcode-version: "26.2"
 
       - name: Install SwiftLint
         timeout-minutes: 10
@@ -69,9 +69,10 @@ jobs:
   # runs on swift-crypto, which is portable, so Linux is a supported platform
   # and has to be built and tested like one.
   #
-  # The container is pinned to swift:6.1 rather than 6.0 because swift-crypto's
-  # transitive swift-asn1 dependency requires Swift tools 6.1. Xcode 16.4,
-  # pinned above, ships Swift 6.1.2, so both jobs build against the same
+  # The container is pinned to swift:6.2 because swift-crypto 5.x declares
+  # Swift 6.2 as its minimum and this package's manifest is
+  # swift-tools-version 6.2. Xcode 26.2, pinned above, ships Swift 6.2.3, so
+  # both jobs build against the same
   # language version.
   #
   # No coverage gate here, matching the iOS job: the macOS job owns that
@@ -80,7 +81,7 @@ jobs:
     name: Linux (swift build + swift test)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: swift:6.1-jammy
+    container: swift:6.2-jammy
     steps:
       - uses: actions/checkout@v7
 
@@ -103,16 +104,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Pinned to 16.4, not an earlier version: confirmed directly (see
+      # Pinned to 26.2 (Swift 6.2, which swift-crypto 5.x requires), and not
+      # just any Xcode 26: confirmed directly (see
       # "Create an iOS Simulator device" below) that not every Xcode
       # version's own documented default Simulator SDK is actually
-      # installed as a runtime on GitHub's runner images -- 16.4's default
-      # (iOS 18.5) is confirmed present on this image's manifest.
+      # installed as a runtime on GitHub's runner images -- 26.2's default
+      # (iOS 26.2) is listed on this image's manifest (macos-15 readme).
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         timeout-minutes: 10
         with:
-          xcode-version: "16.4"
+          xcode-version: "26.2"
 
       - name: Create an iOS Simulator device
         id: sim

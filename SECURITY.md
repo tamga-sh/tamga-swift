@@ -7,10 +7,12 @@
 Linux, and no C FFI. On Apple platforms `Crypto` forwards to CryptoKit, so this is a portable
 spelling of the same primitives rather than a different backend there; `CryptoExtras` supplies RSA,
 which neither exposes. The Security framework is no longer used at all — it was Apple-only and made
-the package impossible to compile on Linux. swift-crypto is pinned to `4.5.1+`, and that floor is a
+the package impossible to compile on Linux. swift-crypto is pinned to `5.2.0+` (which needs a Swift 6.2 toolchain), and that floor is a
 security fix, not housekeeping: the 3.x line corrupts the heap on
 `_RSA.Signing.PublicKey(derRepresentation:)`'s malformed-DER error path, which is reachable from
-production with attacker-supplied key bytes. See `CLAUDE.md`'s "Crypto Architecture" section for the
+production with attacker-supplied key bytes, and every 4.x release is affected by advisories fixed
+only on 5.x (GHSA-rch3-xxjq-365j and GHSA-c24m-vphm-p22w, in X25519 and Scrypt, neither of which
+this SDK uses). See `CLAUDE.md`'s "Crypto Architecture" section for the
 full rationale and primitive-by-primitive mapping. The highest-risk code lives in:
 
 - [`Sources/Tamga/Crypto/`](Sources/Tamga/Crypto/) — Ed25519, AES-256-GCM, HKDF-SHA256, ECDSA-P256, and RSA (PKCS#1v1.5/PSS) verification primitives.

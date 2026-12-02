@@ -1,4 +1,4 @@
-// swift-tools-version:6.0
+// swift-tools-version:6.2
 import PackageDescription
 
 // MARK: - tamga-swift
@@ -39,21 +39,33 @@ import PackageDescription
 // crypto is precisely what produced the curve-confusion bug class this SDK family's audit found in
 // 3 of 5 reimplementations, and a second implementation is a second place for it to reappear.
 //
-// swift-crypto is pinned to the 4.x line, and the floor is not cosmetic.
+// swift-crypto is pinned to the 5.x line, and the floor is not cosmetic.
 //
-// The 3.x line has a memory-safety bug on the RSA public-key parse ERROR path:
-// `_RSA.Signing.PublicKey(derRepresentation:)` corrupts the heap when the DER fails to parse.
-// Reproduced against 3.15.1 with a standalone probe -- 2000 sequential malformed parses abort with
-// `nanov2_guard_corruption_detected`, while valid parses never do. That path is reachable from
-// production with attacker-supplied bytes: `Rsa.importPublicKey` hands it whatever public key a
-// caller passes for machine-file and offline-proof verification, and a malformed key is precisely
-// what an attacker would supply. 4.5.1 is clean across the same probe.
-// 4.5.2 is the floor because earlier 4.x derived `keySizeInBits` from the modulus byte length, so a
-// 2041-bit modulus padded into 256 bytes reported 2048 and passed `Rsa.importPublicKey`'s guard
-// (see RsaTests.shortModulusDoesNotReportAs2048Bits).
+// 5.2.0 is the floor (the release that carries every fix below), and the manifest therefore needs
+// swift-tools-version 6.2, which is what swift-crypto 5.0 declares as its own minimum. That is a
+// toolchain floor bump from 6.0: building this package now needs Xcode 26 / Swift 6.2 or newer.
 //
-// 4.0.0 also renamed `_CryptoExtras` to `CryptoExtras`, dropping the underscore, so the import
-// below is a supported module name rather than an SPI-flavoured one.
+// What the floor excludes:
+//   * 3.x -- a memory-safety bug on the RSA public-key parse ERROR path:
+//     `_RSA.Signing.PublicKey(derRepresentation:)` corrupts the heap when the DER fails to parse
+//     (GHSA-8q93-f6xh-4f6f, "double-free when parsing RSA public key fails", fixed in 4.5.1).
+//     Reproduced against 3.15.1 with a standalone probe -- 2000 sequential malformed parses abort
+//     with `nanov2_guard_corruption_detected`, while valid parses never do. That path is reachable
+//     from production with attacker-supplied bytes: `Rsa.importPublicKey` hands it whatever public
+//     key a caller passes for machine-file and offline-proof verification, and a malformed key is
+//     precisely what an attacker would supply. `RsaTests` feeds it a malformed key on purpose.
+//   * 4.x below 4.5.2 -- `keySizeInBits` was derived from the modulus byte length, so a 2041-bit
+//     modulus padded into 256 bytes reported 2048 and passed `Rsa.importPublicKey`'s guard (see
+//     RsaTests.shortModulusDoesNotReportAs2048Bits).
+//   * Every 4.x release, for two advisories fixed only on the 5.x line (5.1.2): GHSA-rch3-xxjq-365j
+//     (X25519 accepts low-order public keys, critical) and GHSA-c24m-vphm-p22w (Scrypt ignores
+//     maxMemory). This SDK uses neither X25519 nor Scrypt, so neither was reachable here, but a
+//     dependency range that still admits a release with a published critical advisory is not
+//     something to ship. GHSA-jwv7-rv4f-rff2 (VOPRF input length, fixed in 5.0.3) is likewise
+//     unused here.
+//
+// 4.0.0 renamed `_CryptoExtras` to `CryptoExtras`, dropping the underscore, so the import below is
+// a supported module name rather than an SPI-flavoured one.
 //
 // `Crypto` forwards to CryptoKit on Apple platforms, so this is not an extra dependency there so
 // much as a portable spelling of the same primitives. `CryptoExtras` supplies RSA, which neither
@@ -83,7 +95,7 @@ let package = Package(
         .library(name: "Tamga", targets: ["Tamga"]),
     ] + objcProducts,
     dependencies: [
-        .package(url: "https://github.com/apple/swift-crypto.git", from: "4.5.2"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
     ],
     targets: [
         .target(

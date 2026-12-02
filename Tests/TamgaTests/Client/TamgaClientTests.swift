@@ -93,7 +93,8 @@ struct TamgaClientTests {
         #expect(body.contains("\"type\":\"machines\""))
         #expect(body.contains("relationships"))
         #expect(body.contains("\"id\":\"lic-1\""))
-        #expect(body.contains("\"metadata\":{}"))
+        // A plain string fingerprint is recorded as custom (1.6.0 behaviour change; it used to be `{}`).
+        #expect(body.contains("\"metadata\":{\"fingerprint\":{\"scheme\":\"custom\"}}"))
         #expect(machine.heartbeatStatus == .alive)
         #expect(machine.cores == 4)
         #expect(machine.memory == 8_589_934_592)

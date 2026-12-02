@@ -79,6 +79,58 @@ struct HardwareFingerprintDetectorTests {
         #expect(failure?.description.contains("smbios-serial: io-error (5)") == true)
     }
 
+    @Test("a pin that is empty, duplicated or lists os-machine-id without the opt-in is an options error")
+    func invalidPins() {
+        let answers: [FingerprintSource: HardwareRead] = [
+            .platformUUID: .success("x"), .osMachineID: .success("y")
+        ]
+
+        #expect(throws: HardwareFingerprintError.invalidOptions(.emptyPin)) {
+            try detector(answers).sources([]).detect()
+        }
+        #expect(throws: HardwareFingerprintError.invalidOptions(.duplicateSource(.platformUUID))) {
+            try detector(answers).sources([.platformUUID, .smbiosSerial, .platformUUID]).detect()
+        }
+        #expect(throws: HardwareFingerprintError.invalidOptions(.osInstallIdNotAllowed)) {
+            try detector(answers).sources([.platformUUID, .osMachineID]).detect()
+        }
+    }
+
+    @Test("a pinned os-machine-id works once the caller opts in")
+    func pinnedOsInstallIdWithOptIn() throws {
+        let result = try detector([.osMachineID: .success("y")])
+            .sources([.osMachineID]).allowOsInstallIds().detect()
+
+        #expect(result.source == .osMachineID)
+    }
+
+    @Test("a valid pin that does not exist on this platform is tried and reported, not refused")
+    func pinnedSourceNotOnThisPlatform() {
+        let failure = #expect(throws: HardwareFingerprintError.self) {
+            try detector([:]).sources([.permanentMAC]).detect()
+        }
+
+        #expect(failure == .noUsableSource(attempts: [.init(source: .permanentMAC, reason: .notOnThisPlatform)]))
+    }
+
+    @Test("nothing to try gives an empty attempts list that carries not-on-this-platform itself")
+    func nothingToTry() {
+        let failure = #expect(throws: HardwareFingerprintError.self) {
+            try detector([.osMachineID: .success("y")], order: [.osMachineID]).detect()
+        }
+
+        #expect(failure == .noUsableSource(attempts: []))
+        #expect(failure?.reason == .notOnThisPlatform)
+        #expect(failure?.description.contains("not-on-this-platform") == true)
+    }
+
+    @Test("the namespace is checked before the pin, and both before any read")
+    func checksRunBeforeAnyRead() {
+        #expect(throws: HardwareFingerprintError.invalidNamespace) {
+            try detector([:], namespace: "acme").sources([]).detect()
+        }
+    }
+
     @Test("a namespace that is not a lowercase hyphenated UUID is refused", arguments: [
         "", "acme", "0B1F3A52-8E2D-4C61-9A07-5D3C4E7B8F10", "0b1f3a52-8e2d-4c61-9a07-5d3c4e7b8f1",
         "0b1f3a528e2d4c619a075d3c4e7b8f10", "0b1f3a52-8e2d-4c61-9a07-5d3c4e7b8f1g"

@@ -18,13 +18,13 @@ protocol HardwareSourceReading: Sendable {
 /// platform has one and is dropped unless the caller opts in.
 enum HardwarePlatform {
     #if os(macOS)
-    static let defaultOrder: [FingerprintSource] = [.platformUUID, .smbiosSerial]
+    static let defaultOrder: [FingerprintSource] = [.platformUUID, .smbiosSerial, .osMachineID]
     #elseif os(Linux)
     static let defaultOrder: [FingerprintSource] = [.bootDiskSerial, .permanentMAC, .osMachineID]
     #elseif os(iOS)
     static let defaultOrder: [FingerprintSource] = [.osMachineID]
     #else
-    static let defaultOrder: [FingerprintSource] = FingerprintSource.allCases
+    static let defaultOrder: [FingerprintSource] = []
     #endif
 
     /// The reader for this platform.

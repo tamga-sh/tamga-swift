@@ -7,11 +7,12 @@ verification (`LicenseFile`, `MachineFile`, `MachineProof`) are both implemented
 
 ## Requirements
 
-A Swift 6.1 toolchain or newer. No other setup: `swift build` and `swift test` work on a fresh
+A Swift 6.2 toolchain or newer. No other setup: `swift build` and `swift test` work on a fresh
 checkout, with no sibling repo, binary target, or local override to apply.
 
-The 6.1 floor comes from `apple/swift-crypto`'s transitive `swift-asn1` dependency. Xcode 16.4,
-which CI pins, ships Swift 6.1.2.
+The 6.2 floor comes from `apple/swift-crypto` 5.x, which declares Swift 6.2 as its own minimum (the
+5.x line carries the security fixes this SDK needs; see `SECURITY.md`). Xcode 26.2, which CI pins,
+ships Swift 6.2.3.
 
 ## Commands
 
@@ -25,7 +26,7 @@ swift test --enable-code-coverage    # then see the coverage gate below
 Linux, as CI runs it:
 
 ```bash
-docker run --rm -v "$PWD":/w -w /w swift:6.1-jammy swift test
+docker run --rm -v "$PWD":/w -w /w swift:6.2-jammy swift test
 ```
 
 The coverage gate:

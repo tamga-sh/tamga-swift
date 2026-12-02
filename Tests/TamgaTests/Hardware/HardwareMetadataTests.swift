@@ -7,13 +7,22 @@ import Testing
 struct HardwareMetadataTests {
     private let hardware = HardwareFingerprint(value: String(repeating: "a", count: 64), source: .bootDiskSerial)
 
+    /// The `metadata` object of the JSON:API body the options would send.
+    private func sentMetadata(_ options: CreateMachineOptions) throws -> [String: JSONValue]? {
+        guard case .object(let root) = try options.requestBody(),
+              case .object(let data)? = root["data"],
+              case .object(let attributes)? = data["attributes"],
+              case .object(let metadata)? = attributes["metadata"] else { return nil }
+        return metadata
+    }
+
     @Test("a detected fingerprint writes scheme, source and strength under metadata.fingerprint")
     func hardwareMetadata() throws {
-        let options = try CreateMachineOptions(
+        let options = CreateMachineOptions(
             hardwareFingerprint: hardware, licenseId: "lic", metadata: ["owner": .string("ops")])
 
         #expect(options.fingerprint == hardware.value)
-        #expect(options.metadata == [
+        #expect(try sentMetadata(options) == [
             "owner": .string("ops"),
             "fingerprint": .object([
                 "scheme": .string("tamga-hw-v1"),
@@ -23,22 +32,55 @@ struct HardwareMetadataTests {
         ])
     }
 
-    @Test("a custom fingerprint writes scheme custom")
+    @Test("the existing string initialiser writes scheme custom")
     func customMetadata() throws {
-        let options = try CreateMachineOptions(customFingerprint: "abc", licenseId: "lic")
+        let options = CreateMachineOptions(fingerprint: "abc", licenseId: "lic")
 
-        #expect(options.metadata == ["fingerprint": .object(["scheme": .string("custom")])])
+        #expect(try sentMetadata(options) == ["fingerprint": .object(["scheme": .string("custom")])])
     }
 
-    @Test("a caller's own fingerprint key is refused, not overwritten")
-    func reservedKeyIsRefused() {
-        let collision: [String: JSONValue] = ["fingerprint": .string("mine")]
+    @Test("a caller's own top-level fingerprint key is refused, whatever its value", arguments: [
+        JSONValue.string("mine"), .null, .object([:]), .bool(false)
+    ])
+    func reservedKeyIsRefused(value: JSONValue) {
+        let collision: [String: JSONValue] = ["fingerprint": value]
 
         #expect(throws: HardwareFingerprintMetadataError.reservedKey) {
-            try CreateMachineOptions(hardwareFingerprint: hardware, licenseId: "lic", metadata: collision)
+            try CreateMachineOptions(
+                hardwareFingerprint: hardware, licenseId: "lic", metadata: collision).requestBody()
         }
         #expect(throws: HardwareFingerprintMetadataError.reservedKey) {
-            try CreateMachineOptions(customFingerprint: "abc", licenseId: "lic", metadata: collision)
+            try CreateMachineOptions(fingerprint: "abc", licenseId: "lic", metadata: collision).requestBody()
         }
+    }
+
+    @Test("look-alike keys are not reserved")
+    func lookAlikeKeysPass() throws {
+        let metadata: [String: JSONValue] = [
+            "Fingerprint": .string("a"), "fingerprints": .string("b"),
+            "nested": .object(["fingerprint": .string("c")])
+        ]
+        let sent = try #require(try sentMetadata(
+            CreateMachineOptions(fingerprint: "abc", licenseId: "lic", metadata: metadata)))
+
+        #expect(sent["Fingerprint"] == .string("a"))
+        #expect(sent["fingerprints"] == .string("b"))
+        #expect(sent["nested"] == .object(["fingerprint": .string("c")]))
+    }
+
+    @Test("createMachine and activateMachine refuse the reserved key before any request is sent")
+    func refusedBeforeTheNetwork() async throws {
+        let performer = MockPerformer()
+        let client = TamgaClient.mocked(performer)
+        let options = CreateMachineOptions(
+            fingerprint: "abc", licenseId: "lic", metadata: ["fingerprint": .string("mine")])
+
+        await #expect(throws: HardwareFingerprintMetadataError.reservedKey) {
+            _ = try await client.createMachine(options)
+        }
+        await #expect(throws: HardwareFingerprintMetadataError.reservedKey) {
+            _ = try await client.activateMachine(options)
+        }
+        #expect(await performer.requestCount == 0)
     }
 }

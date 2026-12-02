@@ -4,7 +4,7 @@ import Foundation
 ///
 /// ```swift
 /// let fingerprint = try HardwareFingerprintDetector(namespace: accountUUID).detect()
-/// let options = try CreateMachineOptions(hardwareFingerprint: fingerprint, licenseId: licenseId)
+/// let options = CreateMachineOptions(hardwareFingerprint: fingerprint, licenseId: licenseId)
 /// ```
 ///
 /// The fingerprint is namespaced by the Tamga **account UUID**: one vendor's
@@ -68,13 +68,16 @@ public struct HardwareFingerprintDetector: Sendable {
 
     /// Reads the machine and returns the first usable source's fingerprint.
     ///
-    /// - Throws: `HardwareFingerprintError.invalidNamespace`, or
+    /// - Throws: `HardwareFingerprintError.invalidNamespace`, then
+    ///   `.invalidOptions` for a bad pin (both before anything is read), or
     ///   `.noUsableSource` listing every source tried with its reason. It never
     ///   falls back silently to a weaker source.
     public func detect() throws -> HardwareFingerprint {
         guard HardwareFingerprintHash.isValidNamespace(namespace) else {
             throw HardwareFingerprintError.invalidNamespace
         }
+
+        try validatePin()
 
         var attempts: [HardwareFingerprintError.SourceFailure] = []
         for source in order {
@@ -94,8 +97,24 @@ public struct HardwareFingerprintDetector: Sendable {
         throw HardwareFingerprintError.noUsableSource(attempts: attempts)
     }
 
+    /// A bad pin is an options error, never a per-source reason, and is
+    /// raised before any read.
+    private func validatePin() throws {
+        guard let pinned = pinnedSources else { return }
+        guard !pinned.isEmpty else { throw HardwareFingerprintError.invalidOptions(.emptyPin) }
+        var seen = Set<FingerprintSource>()
+        for source in pinned where !seen.insert(source).inserted {
+            throw HardwareFingerprintError.invalidOptions(.duplicateSource(source))
+        }
+        if pinned.contains(.osMachineID), !osInstallAllowed {
+            throw HardwareFingerprintError.invalidOptions(.osInstallIdNotAllowed)
+        }
+    }
+
+    /// A pin is tried exactly as given. Only the default order drops
+    /// `os-machine-id` when it is not allowed.
     private var order: [FingerprintSource] {
-        let requested = pinnedSources ?? defaultOrder
-        return osInstallAllowed ? requested : requested.filter { $0 != .osMachineID }
+        if let pinnedSources { return pinnedSources }
+        return osInstallAllowed ? defaultOrder : defaultOrder.filter { $0 != .osMachineID }
     }
 }

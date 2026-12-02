@@ -74,15 +74,34 @@ public enum HardwareUnavailableReason: Error, Equatable, Hashable, Sendable {
 
 /// Why `HardwareFingerprintDetector.detect()` could not produce a fingerprint.
 ///
-/// No message carries a raw hardware value.
+/// No message carries a raw hardware value. `invalidNamespace` is checked
+/// first, then `invalidOptions`; both are raised before anything is read.
 public enum HardwareFingerprintError: Error, Equatable, Sendable, CustomStringConvertible {
     /// The namespace is not a lowercase hyphenated UUID. A slug is refused on
     /// purpose: one app using the slug and another the UUID would split one
-    /// machine into two seats.
+    /// machine into two seats. An uppercase UUID is refused too, never
+    /// silently lowercased.
     case invalidNamespace
 
-    /// Every source that was tried failed. `attempts` lists each one with its reason.
+    /// The pin passed to `sources(_:)` is unusable.
+    case invalidOptions(InvalidOptionsReason)
+
+    /// Every source that was tried failed. `attempts` lists each one, in the
+    /// order tried, with its reason. When nothing was tried (the platform has
+    /// no hardware source, or only an OS-install id that was not allowed) the
+    /// list is empty and the error itself carries `.notOnThisPlatform`: see
+    /// `reason`.
     case noUsableSource(attempts: [SourceFailure])
+
+    /// What is wrong with a pin.
+    public enum InvalidOptionsReason: Equatable, Hashable, Sendable {
+        /// `sources([])`.
+        case emptyPin
+        /// A source listed twice.
+        case duplicateSource(FingerprintSource)
+        /// `os-machine-id` without `allowOsInstallIds`: a pin cannot bypass the opt-in.
+        case osInstallIdNotAllowed
+    }
 
     /// One source that was tried and why it failed.
     public struct SourceFailure: Equatable, Hashable, Sendable {
@@ -98,14 +117,23 @@ public enum HardwareFingerprintError: Error, Equatable, Sendable, CustomStringCo
         }
     }
 
+    /// The reason carried by the error itself: `.notOnThisPlatform` when
+    /// `noUsableSource` has nothing to list, `nil` otherwise.
+    public var reason: HardwareUnavailableReason? {
+        if case .noUsableSource(let attempts) = self, attempts.isEmpty { return .notOnThisPlatform }
+        return nil
+    }
+
     public var description: String {
         switch self {
         case .invalidNamespace:
             return "the fingerprint namespace must be a lowercase hyphenated UUID (the Tamga account UUID)"
+        case .invalidOptions(let why):
+            return "invalid fingerprint options: " + why.message
         case .noUsableSource(let attempts):
             guard !attempts.isEmpty else {
-                return "no usable hardware fingerprint source: none is available on this platform by "
-                    + "default (set allowOsInstallIds to accept an OS-install id, or use "
+                return "no usable hardware fingerprint source: not-on-this-platform (no hardware source "
+                    + "exists here by default; set allowOsInstallIds to accept an OS-install id, or use "
                     + "TamgaFingerprint.compute with a custom id)"
             }
             let detail = attempts.map { attempt -> String in
@@ -115,6 +143,17 @@ public enum HardwareFingerprintError: Error, Equatable, Sendable, CustomStringCo
                 return "\(attempt.source.label): \(attempt.reason.wire)"
             }
             return "no usable hardware fingerprint source (" + detail.joined(separator: ", ") + ")"
+        }
+    }
+}
+
+extension HardwareFingerprintError.InvalidOptionsReason {
+    fileprivate var message: String {
+        switch self {
+        case .emptyPin: return "the pinned source list is empty"
+        case .duplicateSource(let source): return "source \(source.label) is pinned twice"
+        case .osInstallIdNotAllowed:
+            return "os-machine-id is pinned but allowOsInstallIds is false; opt in explicitly"
         }
     }
 }

@@ -42,7 +42,7 @@ Then add the `Tamga` product to your target:
 )
 ```
 
-Requires a Swift 6.0 toolchain, macOS 13+ or iOS 16+.
+Requires a Swift 6.2 toolchain (Xcode 26 or newer), macOS 13+ or iOS 16+.
 
 ## Quickstart
 
@@ -149,7 +149,7 @@ let fingerprint = try await Task.detached {
 }.value
 
 // Writes metadata.fingerprint = {scheme, source, strength}; other metadata keys pass through.
-let options = try CreateMachineOptions(hardwareFingerprint: fingerprint, licenseId: licenseId)
+let options = CreateMachineOptions(hardwareFingerprint: fingerprint, licenseId: licenseId)
 let activation = try await client.activateMachine(options)
 
 // Keep fingerprint.source.label in your config and pin it from then on.
@@ -186,12 +186,45 @@ subprocess, no root, nothing written to disk, and only the namespaced SHA-256 le
 - **iOS** exposes no hardware id. The only source is `identifierForVendor` (`os-machine-id`), so the
   default result is `noUsableSource`: opt in with `.allowOsInstallIds()` or use a custom id.
 
+`metadata.fingerprint` is reserved for the SDK. Creating a machine (`createMachine`, and so
+`activateMachine`) whose own `metadata` already holds a top-level `fingerprint` key, with any value
+including `null`, throws `HardwareFingerprintMetadataError.reservedKey` before any request is sent.
+**This is a behaviour change in 1.6.0 for the plain string path too:**
+`CreateMachineOptions(fingerprint:licenseId:)` now records `{"scheme": "custom"}` under that key, so a
+caller who already stored their own `fingerprint` metadata key must move it to another name. Keys such
+as `Fingerprint`, `fingerprints` or a nested `fingerprint` are not reserved.
+
+A bad pin is refused before anything is read, as `HardwareFingerprintError.invalidOptions`: an empty
+list, a duplicate source, or `os-machine-id` without `allowOsInstallIds()`. A pinned source that
+simply does not exist here (say `platform-uuid` on Linux) is tried and reported as
+`not-on-this-platform`. Where there is nothing to try at all (iOS without the opt-in, or a platform
+with no source), `noUsableSource` has an empty attempts list and `error.reason` is
+`.notOnThisPlatform`.
+
 ### OS-install ids are refused by default
 
 `/etc/machine-id` and `identifierForVendor` are copied along with a disk image, so a clone gets the
 same fingerprint and shares one seat. `allowOsInstallIds()` accepts them and the result then reports
-`strength == .osInstall`. The server flags a fingerprint below the policy minimum; it does not refuse
+`strength == .osInstall`. Pinning `.osMachineID` without it is an `invalidOptions` error, so a saved
+label of `os-machine-id` needs the opt-in again. The server flags a fingerprint below the policy minimum; it does not refuse
 it.
+
+### Adopting detection on an installed base
+
+Nothing here changes a fingerprint that is already registered, and the only way to break an existing
+activation is to start sending a **different value** for a machine that is already activated: the
+server then sees a new machine, takes a second seat, and a full licence answers
+`MACHINE_LIMIT_EXCEEDED`.
+
+1. **Existing installs keep their stored fingerprint.** Do not replace it with `detect()` output on
+   upgrade. Persist the fingerprint you activated with, and reuse it.
+2. **Use `detect()` for new activations only.**
+3. **To migrate an installed base** (for example to close the cloning hole for machines already in
+   the field), activate the new fingerprint first and delete the old machine after it succeeds, so
+   the licence never drops to zero seats. That briefly needs one free seat: raise the overage
+   allowance or release a seat beforehand.
+4. **The SDK never rewrites or "upgrades" a fingerprint silently, and `detect()` never reads a stored
+   one.** The fingerprint is always your explicit input.
 
 ### Pinning, offline use and privacy
 

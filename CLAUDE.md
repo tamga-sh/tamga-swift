@@ -65,13 +65,16 @@ module forwards to CryptoKit, so this is a portable spelling of the same primiti
 different backend there. RSA is the exception: it was on the Security framework, which is
 Apple-only and made the package impossible to compile on Linux.
 
-**swift-crypto is pinned to 4.x, and the floor is not cosmetic.** The 3.x line has a memory-safety
+**swift-crypto is pinned to 5.2.0+ (swift-tools-version 6.2), and the floor is not cosmetic.** The 3.x line has a memory-safety
 bug on the RSA public-key parse ERROR path: `_RSA.Signing.PublicKey(derRepresentation:)` corrupts
 the heap when the DER fails to parse. Reproduced against 3.15.1 with a standalone probe — 2000
 sequential malformed parses abort with `nanov2_guard_corruption_detected`, while valid parses never
 do. It surfaced here as a flaky `signal 6` in the test suite roughly 5 runs in 6, because
 `RsaTests` deliberately feeds `Rsa.verifyPkcs1` a malformed key. That path is reachable from
-production with attacker-supplied bytes. Do not relax the pin back to 3.x.
+production with attacker-supplied bytes. Do not relax the pin back to 3.x. The 4.x line is also
+excluded: it never received the X25519 (GHSA-rch3-xxjq-365j) and Scrypt (GHSA-c24m-vphm-p22w) fixes,
+which landed in 5.1.2. This SDK uses neither, so they were not reachable here, but the floor moved to
+5.2.0 in 1.6.0 anyway, which also raised the toolchain floor to Swift 6.2 (Xcode 26).
 
 **`Crypto/Ecdsa.swift` parses the signature as ASN.1 DER, not raw `(r, s)`.** The server signs with
 `ECDSA_P256_SHA256_ASN1`. Confirmed against a real checked-out fixture: 71 bytes beginning `0x30`,
@@ -96,7 +99,7 @@ a real P-256 point's raw coordinates is silently accepted by CryptoKit's own par
 `Ecdsa.swift`'s guard (backed by `DER.swift`'s minimal OID extractor) is what rejects it.
 
 **But this guard is not what stops a foreign-curve signature verifying, and the note here used to
-say it was.** Measured against swift-crypto 4.5.1 (the floor is now 4.5.2, which computes `keySizeInBits` from the modulus bit length rather than its byte length -- see `RsaTests.shortModulusDoesNotReportAs2048Bits`), a key on a genuinely different curve
+say it was.** Measured against swift-crypto 4.5.1 (the floor was 4.5.2 then, and is 5.2.0 now; 4.5.2 computes `keySizeInBits` from the modulus bit length rather than its byte length -- see `RsaTests.shortModulusDoesNotReportAs2048Bits`), a key on a genuinely different curve
 is refused by BOTH branches on POINT VALIDITY before any OID is read — a real secp256k1 SPKI and a
 real secp256k1 bare point are each rejected because the coordinates do not satisfy P-256's curve
 equation (BoringSSL's `EC_KEY_check_key`, reached from both initializers). And `verify` is
@@ -172,7 +175,7 @@ tamga-swift/
 ├── Scripts/check-coverage.sh     — hand-written 80% line-coverage gate for CI
 └── .github/workflows/
     ├── ci.yml                    — swiftlint + swift test + coverage (macOS), xcodebuild test
-    │                                 (iOS), swift build/test (Linux, swift:6.1-jammy)
+    │                                 (iOS), swift build/test (Linux, swift:6.2-jammy)
     └── release.yml               — release-please only; no binary-asset publish step (see that file's header comment)
 ```
 
@@ -509,6 +512,23 @@ Contract: `../docs/plans/2026-11-30-security-hardening/` (`00-common-contract.md
   in the contract folder's `vectors/machine-files/README.md`); there is no seam that skips the id
   requirement. `MachineIdsRequiredTests` uses a test-signed file with the real attribute set.
 
+## Hardware fingerprints (1.6.0)
+
+Contract: `../docs/plans/2026-12-02-hardware-fingerprint/` (README, `vectors/`). Code is in
+`Sources/Tamga/Hardware/`: one reader per platform (`PlatformReader+macOS.swift` IOKit,
+`PlatformReader+iOS.swift` `identifierForVendor`, `PlatformReader+Linux.swift`) and
+`LinuxFileReader`, which holds the Linux logic under an injectable root and is deliberately not gated
+on `os(Linux)` so its fixture tests run on macOS too. Rules that must not be undone:
+
+- No subprocess, no `PATH` lookup, no disk cache, no raw value in `description` or any error.
+- `os-machine-id` is refused unless `allowOsInstallIds`; a pin cannot bypass that (`invalidOptions`).
+- `metadata.fingerprint` is reserved. `createMachine` stamps `{"scheme": "custom"}` for a plain string
+  and `{scheme, source, strength}` for a detected one, and throws
+  `HardwareFingerprintMetadataError.reservedKey` before any request if the caller holds the key.
+  Stamping lives in `CreateMachineOptions.requestBody()` and `FingerprintOrigin`, so the string
+  initialiser stays non-throwing and source-compatible.
+- The vectors are copied in, never generated here; do not write a parser from a reading of the contract.
+
 ## Testing
 
 - Swift Testing (`import Testing`), **not XCTest** — this is a deliberate convention for this
@@ -519,7 +539,7 @@ Contract: `../docs/plans/2026-11-30-security-hardening/` (`00-common-contract.md
   locally before pushing if you're unsure a change clears the bar — see that script's header
   comment for the exact invocation.
 - Three CI jobs must all pass: `swift test` on macOS, `xcodebuild test` against a fresh iOS
-  Simulator device on iOS, and `swift build`/`swift test` in a `swift:6.1-jammy` container on
+  Simulator device on iOS, and `swift build`/`swift test` in a `swift:6.2-jammy` container on
   Linux. The device is created at run time from whichever runtime matches the
   pinned Xcode's own default Simulator SDK (see `ci.yml`'s "Create an iOS Simulator device" step) —
   not a hardcoded device name, which proved unreliable across GitHub's runner pool. The coverage
@@ -539,7 +559,7 @@ Contract: `../docs/plans/2026-11-30-security-hardening/` (`00-common-contract.md
   `tamga-js` (npm), there is no name-collision concern and no publish step. The git tag *is* the
   release; `release.yml` (release-please only) is the entire release surface.
 - **RSA is `CryptoExtras`, not CryptoKit** — see "Crypto Architecture" above, including why the
-  swift-crypto 4.x floor is load-bearing. Don't "simplify" `Crypto/Rsa.swift` by looking for a
+  swift-crypto 5.x floor is load-bearing. Don't "simplify" `Crypto/Rsa.swift` by looking for a
   CryptoKit RSA type that doesn't exist.
 - **`MachineAttributes` must not declare explicit snake_case `CodingKeys`.** The shared decoder
   applies `.convertFromSnakeCase`, so the two cancel: the strategy rewrites `heartbeat_status` to
