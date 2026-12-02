@@ -147,6 +147,21 @@ struct HardwareSmokeTests {
     }
 
     #if os(macOS)
+    /// The macOS CI log shows both sources reading (platform-uuid ok, smbios-serial ok), and a Mac
+    /// without privilege has both, so both are asserted rather than assumed.
+    @Test("macOS reads platform-uuid and smbios-serial without privilege")
+    func macOSReadsBothSources() {
+        let reader = PlatformReader()
+
+        for source in [FingerprintSource.platformUUID, .smbiosSerial] {
+            guard case .success(let value) = reader.read(source) else {
+                Issue.record("\(source.label) did not read on macOS")
+                continue
+            }
+            #expect(!value.isEmpty)
+        }
+    }
+
     @Test("macOS reads a hardware source without privilege")
     func macOSReadsAHardwareSource() throws {
         let result = try HardwareFingerprintDetector(namespace: testNamespace).detect()
@@ -157,6 +172,15 @@ struct HardwareSmokeTests {
     #endif
 
     #if os(iOS)
+    /// The iOS Simulator log shows `os-machine-id` reading (the Simulator has a vendor id).
+    @Test("iOS reads its OS-install id once the caller opts in")
+    func iosReadsTheVendorIdWithOptIn() throws {
+        let result = try HardwareFingerprintDetector(namespace: testNamespace).allowOsInstallIds().detect()
+
+        #expect(result.source == .osMachineID)
+        #expect(result.strength == .osInstall)
+    }
+
     @Test("iOS has no hardware source, so the default is noUsableSource with nothing tried")
     func iosDefaultIsNoUsableSource() {
         let failure = #expect(throws: HardwareFingerprintError.self) {
