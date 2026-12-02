@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/tamga-sh/tamga-swift/compare/v1.5.1...v1.6.0) (2026-12-02)
+
+
+### Features
+
+* **fingerprint:** hardware fingerprint detection, swift-crypto 5.2.0 and Swift 6.2 floor ([#51](https://github.com/tamga-sh/tamga-swift/issues/51)) ([cbe2e92](https://github.com/tamga-sh/tamga-swift/commit/cbe2e92394c9a2132bd1808f4e3040ec46be2f8c))
+
 ## [1.5.1](https://github.com/tamga-sh/tamga-swift/compare/v1.5.0...v1.5.1) (2026-12-01)
 
 
