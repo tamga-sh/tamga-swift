@@ -250,6 +250,35 @@ A cached `.machine` file lets a clone run offline until its `exp`. Give cached f
 The value never contains a raw serial, UUID or MAC, and neither `description` nor any error does
 either. The example in `Examples/hwfp` prints `<fingerprint hex> <source label>`.
 
+### Reading how the server rated a fingerprint
+
+The server records the descriptor above on the machine and rates it **itself**, from the source
+label alone, so a patched client cannot talk its way up. Read the rating back:
+
+```swift
+let machine = try await client.getMachine(machineId)
+// "tamga-hw-v1" / "custom" / nil, then the source label, then the server's own rating.
+print(machine.fingerprintScheme ?? "none", machine.fingerprintSource ?? "none",
+      machine.fingerprintStrength.wireValue)
+if machine.fingerprintBelowMinimum {
+    // The policy asked for a stronger fingerprint than this machine has. Warn-only:
+    // the machine is still activated and validates.
+}
+
+// The weak machines of one licence, whatever their policy says.
+var options = ListMachinesOptions(licenseIds: [licenseId])
+options.fingerprintStrengths = [.hardwareWeak, .osInstall, .custom, .unreported]
+let weak = try await client.listMachines(options: options)
+```
+
+`ServerFingerprintStrength` is `.hardware`, `.hardwareWeak`, `.osInstall`, `.custom` or `.unreported`,
+plus `.unknown(String)` for a level a newer server adds, so such a level never makes a machine
+undecodable. It is a different type from `FingerprintStrength`, which is the label this SDK *claims*
+in `metadata.fingerprint` and which the server ignores. A policy's weakest accepted level is
+`Policy.fingerprintMinStrength` (`nil` = no minimum). Machines created before the server tracked
+this, and every response from an older server, read as `.unreported` with no scheme and no source.
+A signed `.machine` file carries the same four attributes when the server that issued it knew them.
+
 ## Fingerprint canonicalisation
 
 The server stores `fingerprint TEXT NOT NULL` with no length limit, no `CHECK` and no
