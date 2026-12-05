@@ -56,6 +56,15 @@ public struct ListMachinesOptions: Equatable, Sendable {
     public var sort: String?
     /// Sort descending rather than ascending.
     public var descending: Bool
+    /// Keep only machines whose fingerprint the server rates as one of these
+    /// (`filter[fingerprint_strength]`, sent as one comma-separated value; an
+    /// empty list sends nothing).
+    ///
+    /// To find the weak machines ask for `.hardwareWeak`, `.osInstall`,
+    /// `.custom` and `.unreported` rather than reading
+    /// `Machine.fingerprintBelowMinimum` off every page: that flag follows each
+    /// machine's own policy, this filter does not.
+    public var fingerprintStrengths: [ServerFingerprintStrength] = []
 
     /// Creates list options.
     public init(
@@ -98,6 +107,8 @@ public struct ListMachinesOptions: Equatable, Sendable {
         appendCsv(&items, name: "filter[owner]", values: ownerIds)
         appendCsv(&items, name: "filter[group]", values: groupIds)
         appendCsv(&items, name: "filter[platform]", values: platforms)
+        appendCsv(&items, name: "filter[fingerprint_strength]",
+                  values: fingerprintStrengths.map(\.wireValue))
         if let query, !query.isEmpty {
             items.append(URLQueryItem(name: "filter[q]", value: query))
         }

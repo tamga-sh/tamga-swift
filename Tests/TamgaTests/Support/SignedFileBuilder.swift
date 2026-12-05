@@ -38,6 +38,9 @@ struct SignedFileBuilder {
         var iat = SignedFileBuilder.issuedAt
         var exp: Int64?
         var encrypted = false
+        /// Raw JSON members appended inside `attributes`, each with a leading
+        /// comma, for attributes a test needs the payload to carry.
+        var extraAttributes = ""
     }
 
     private static func field(_ name: String, _ value: String?) -> String {
@@ -75,7 +78,7 @@ struct SignedFileBuilder {
         let json = """
         {"data":{"id":"mach_123","type":"machines","attributes":{\
         \(Self.field("license_id", spec.licenseId))\(Self.field("policy_id", spec.policyId))\
-        "fingerprint":"\(spec.fingerprint)","heartbeat_status":"NOT_STARTED"}},\
+        "fingerprint":"\(spec.fingerprint)","heartbeat_status":"NOT_STARTED"\(spec.extraAttributes)}},\
         "meta":{"iat":\(spec.iat),"jti":"jti-2","kid":"\(signingKey.kid)"\(exp)}}
         """
         return Data(json.utf8)

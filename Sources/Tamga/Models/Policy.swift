@@ -293,6 +293,16 @@ public struct Policy: Equatable, Sendable {
     public let updated: Date?
     /// Arbitrary key/value metadata.
     public let metadata: [String: JSONValue]?
+    /// The weakest machine fingerprint this policy's vendor wants to see, or
+    /// `nil` (the default) for no minimum. The server stores only
+    /// `.hardware`, `.hardwareWeak` or `.osInstall` here; a minimum of
+    /// `.custom` or `.unreported` would flag nothing.
+    ///
+    /// **Warn-only.** A machine below it is still activated and still
+    /// validates; it is flagged by `Machine.fingerprintBelowMinimum` and by a
+    /// `machine.fingerprint.weak` webhook raised at activation. `nil` on a
+    /// response from a server that predates it.
+    public let fingerprintMinStrength: ServerFingerprintStrength?
 
     static func fromResource(_ resource: JSONAPIResource<PolicyAttributes>) -> Policy {
         let attrs = resource.attributes
@@ -326,7 +336,10 @@ public struct Policy: Equatable, Sendable {
             isProtected: attrs?.protected ?? false,
             created: attrs?.created,
             updated: attrs?.updated,
-            metadata: attrs?.metadata
+            metadata: attrs?.metadata,
+            fingerprintMinStrength: attrs?.fingerprintMinStrength.map {
+                ServerFingerprintStrength(wireValue: $0)
+            }
         )
     }
 }
@@ -359,4 +372,7 @@ struct PolicyAttributes: Decodable {
     let created: Date?
     let updated: Date?
     let metadata: [String: JSONValue]?
+    /// A raw string so an unrecognized level reaches `ServerFingerprintStrength`'s
+    /// lenient mapping instead of failing the whole policy.
+    let fingerprintMinStrength: String?
 }

@@ -529,6 +529,24 @@ on `os(Linux)` so its fixture tests run on macOS too. Rules that must not be und
   initialiser stays non-throwing and source-compatible.
 - The vectors are copied in, never generated here; do not write a parser from a reading of the contract.
 
+- **The server rates the fingerprint; the SDK only reads the rating** (`tamga-api` 0.5.2). A machine
+  carries `fingerprint_scheme`, `fingerprint_source`, `fingerprint_strength` and
+  `fingerprint_below_minimum`; a policy carries `fingerprint_min_strength`; `GET /machines` takes
+  `filter[fingerprint_strength]` (CSV). `ServerFingerprintStrength` (`Models/Machine.swift`) is the
+  **server's** spelling (`HARDWARE`, `HARDWARE_WEAK`, `OS_INSTALL`, `CUSTOM`, `UNREPORTED` plus
+  `.unknown(String)`), and is not `FingerprintStrength` (the lower-case label this SDK *claims* in
+  `metadata.fingerprint`; the server ignores that claim and rates from the source). The name is
+  `Server...` only because `FingerprintStrength` is already public API; do not merge the two. The
+  wire attributes are decoded as raw strings/optionals in `MachineAttributes`/`PolicyAttributes` so an
+  older server, and a `.machine` issued before it, keep decoding as `.unreported` / `nil` / `false`,
+  and an unknown level never fails the whole resource. There is no ordering on the type on purpose:
+  `fingerprintBelowMinimum` is the server's verdict against the policy's *current* minimum, and it
+  only flags, never refuses. The proof and machine-file signatures cover the raw payload bytes (the
+  signed `enc` string), not a re-encoded `MachineAttributes`, so adding fields cannot change what
+  verifies. `ListMachinesOptions.fingerprintStrengths` is a settable property, not an `init`
+  parameter, so the public initialiser's signature did not change (the API-diff tool flags a changed
+  one).
+
 ## Testing
 
 - Swift Testing (`import Testing`), **not XCTest** — this is a deliberate convention for this

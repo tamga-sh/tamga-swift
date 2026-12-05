@@ -49,6 +49,26 @@ struct ReadmeTests {
         #expect(block == compiled.trimmingCharacters(in: .newlines))
     }
 
+    @Test("the fingerprint-rating example is the compiled one, byte for byte")
+    func fingerprintRatingExampleIsCompiled() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .appendingPathComponent("ReadmeExamples/FingerprintProvenanceExample.swift"),
+            encoding: .utf8)
+        let compiled = try #require(
+            source.components(separatedBy: "// README-BEGIN\n").last?
+                .components(separatedBy: "// README-END").first)
+
+        let readme = try readme()
+        let section = try #require(
+            readme.components(separatedBy: "### Reading how the server rated a fingerprint").last)
+        let block = try #require(section.components(separatedBy: "```swift\n").dropFirst().first?
+            .components(separatedBy: "\n```").first)
+
+        #expect(block == compiled.trimmingCharacters(in: .newlines))
+    }
+
     @Test("the README carries the trust-anchor rule and no fetch-it-again advice")
     func trustAnchorRule() throws {
         let readme = try readme()

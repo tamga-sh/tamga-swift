@@ -55,6 +55,78 @@ public enum HeartbeatStatus: String, Equatable, Sendable {
     }
 }
 
+/// How far a machine's fingerprint can be trusted to identify the hardware, as
+/// the **server** rates it (`fingerprint_strength` on a machine,
+/// `fingerprint_min_strength` on a policy, `filter[fingerprint_strength]` on
+/// the machine list).
+///
+/// Distinct from `FingerprintStrength`, the lower-case label this SDK *claims*
+/// in `metadata.fingerprint` when it activates (`hardware-weak`, ...). The
+/// server ignores that claim and rates the machine from the source label alone,
+/// in the spelling below; the two types are deliberately not merged.
+///
+/// An unrecognized wire value decodes to `.unknown` carrying the raw string, so
+/// a level the server adds later can never make a machine or policy
+/// undecodable. There is deliberately no ordering here: whether a machine is
+/// below its policy's minimum is the server's verdict,
+/// `Machine.fingerprintBelowMinimum`, and a client-side re-derivation would
+/// have to guess where an `.unknown` level ranks.
+public enum ServerFingerprintStrength: Equatable, Hashable, Sendable {
+    /// Wire value `HARDWARE` -- read from firmware or the boot disk
+    /// (`smbios-system-uuid`, `smbios-serial`, `platform-uuid`,
+    /// `boot-disk-serial`).
+    case hardware
+    /// Wire value `HARDWARE_WEAK` -- real hardware, but easy to change
+    /// (`permanent-mac`).
+    case hardwareWeak
+    /// Wire value `OS_INSTALL` -- an id the operating system generated at
+    /// install time (`os-machine-id`): it survives neither a reinstall nor a
+    /// cloned disk.
+    case osInstall
+    /// Wire value `CUSTOM` -- a fingerprint the vendor chose. The server can say
+    /// nothing about it.
+    case custom
+    /// Wire value `UNREPORTED` -- the activation reported no provenance, or the
+    /// machine predates it. Also what a response that lacks the attribute
+    /// reads as.
+    case unreported
+    /// A level this SDK release does not recognize, carrying the raw wire
+    /// value.
+    case unknown(String)
+
+    /// Every case with a fixed wire value.
+    static let knownValues: [(ServerFingerprintStrength, String)] = [
+        (.hardware, "HARDWARE"),
+        (.hardwareWeak, "HARDWARE_WEAK"),
+        (.osInstall, "OS_INSTALL"),
+        (.custom, "CUSTOM"),
+        (.unreported, "UNREPORTED")
+    ]
+
+    /// Maps a raw wire string, falling back to `.unknown` (with the string
+    /// kept) for anything unrecognized. `nil` reads as `.unreported`, which is
+    /// what an older server's missing attribute means.
+    public init(wireValue: String?) {
+        guard let wireValue else {
+            self = .unreported
+            return
+        }
+        self = Self.knownValues.first { $0.1 == wireValue }?.0 ?? .unknown(wireValue)
+    }
+
+    /// The wire spelling (`"HARDWARE"`, `"HARDWARE_WEAK"`, `"OS_INSTALL"`,
+    /// `"CUSTOM"`, `"UNREPORTED"`), or the unrecognized string itself.
+    ///
+    /// This is what `filter[fingerprint_strength]` takes and what a policy's
+    /// `fingerprintMinStrength` is set with.
+    public var wireValue: String {
+        if case .unknown(let raw) = self {
+            return raw
+        }
+        return Self.knownValues.first { $0.0 == self }?.1 ?? ""
+    }
+}
+
 /// A machine resource, flattened from the JSON:API `data.id` + `data.attributes`
 /// shape, mirroring `License`'s flattening pattern.
 ///
@@ -121,6 +193,28 @@ public struct Machine: Equatable, Sendable {
     public let created: Date?
     /// When the machine was last updated.
     public let updated: Date?
+    /// How the fingerprint was derived: `"tamga-hw-v1"` for a hardware
+    /// fingerprint, `"custom"` for one the vendor chose, `nil` when the
+    /// activation reported nothing. A self-description the client made, not
+    /// something the server verified. `nil` on a response from a server that
+    /// predates it.
+    public let fingerprintScheme: String?
+    /// Which hardware source produced the fingerprint (`"boot-disk-serial"`,
+    /// `"smbios-system-uuid"`, `"permanent-mac"`, ...), when the scheme is
+    /// `tamga-hw-v1` and the label is one the server knows; `nil` otherwise.
+    public let fingerprintSource: String?
+    /// How far the fingerprint can be trusted to identify the hardware. The
+    /// server derives it from `fingerprintSource` and never from what the
+    /// client claims, so a patched client cannot talk its way up.
+    /// `.unreported` on a machine created before the server tracked provenance
+    /// and on a response from an older server.
+    public let fingerprintStrength: ServerFingerprintStrength
+    /// `true` when `fingerprintStrength` ranks below the machine's policy's
+    /// `Policy.fingerprintMinStrength` *as it is now*, so editing the policy
+    /// re-flags machines created under the old minimum. Always `false` when the
+    /// policy sets none. A flag only: the server never refuses an activation
+    /// over it.
+    public let fingerprintBelowMinimum: Bool
 
     /// The API-facing fields default so the offline decode path, which carries
     /// none of them, can keep constructing a `Machine` unchanged.
@@ -145,8 +239,16 @@ public struct Machine: Equatable, Sendable {
         policyId: String? = nil,
         ownerId: String? = nil,
         groupId: String? = nil,
-        environmentId: String? = nil
+        environmentId: String? = nil,
+        fingerprintScheme: String? = nil,
+        fingerprintSource: String? = nil,
+        fingerprintStrength: ServerFingerprintStrength = .unreported,
+        fingerprintBelowMinimum: Bool = false
     ) {
+        self.fingerprintScheme = fingerprintScheme
+        self.fingerprintSource = fingerprintSource
+        self.fingerprintStrength = fingerprintStrength
+        self.fingerprintBelowMinimum = fingerprintBelowMinimum
         self.licenseId = licenseId
         self.policyId = policyId
         self.ownerId = ownerId
@@ -196,7 +298,11 @@ public struct Machine: Equatable, Sendable {
             policyId: attrs?.policyId,
             ownerId: attrs?.ownerId,
             groupId: attrs?.groupId,
-            environmentId: attrs?.environmentId
+            environmentId: attrs?.environmentId,
+            fingerprintScheme: attrs?.fingerprintScheme,
+            fingerprintSource: attrs?.fingerprintSource,
+            fingerprintStrength: ServerFingerprintStrength(wireValue: attrs?.fingerprintStrength),
+            fingerprintBelowMinimum: attrs?.fingerprintBelowMinimum ?? false
         )
     }
 }
@@ -228,6 +334,13 @@ struct MachineAttributes: Decodable {
     let ownerId: String?
     let groupId: String?
     let environmentId: String?
+    let fingerprintScheme: String?
+    let fingerprintSource: String?
+    /// A raw string for the same reason as `heartbeatStatus`: the lenient
+    /// `ServerFingerprintStrength.init(wireValue:)` has to see the value, which a
+    /// direct `Decodable` conformance would reject first.
+    let fingerprintStrength: String?
+    let fingerprintBelowMinimum: Bool?
 
     // No explicit CodingKeys. This type used to declare snake_case ones, which
     // silently cancelled against the shared decoder's `.convertFromSnakeCase`
