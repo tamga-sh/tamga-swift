@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/tamga-sh/tamga-swift/compare/v1.6.0...v1.7.0) (2026-12-05)
+
+
+### Features
+
+* **machines:** read the server's fingerprint provenance and rating ([#54](https://github.com/tamga-sh/tamga-swift/issues/54)) ([84ba077](https://github.com/tamga-sh/tamga-swift/commit/84ba077bf8e9be4f7689e6b586224071c81f71dd))
+
 ## [1.6.0](https://github.com/tamga-sh/tamga-swift/compare/v1.5.1...v1.6.0) (2026-12-02)
 
 
