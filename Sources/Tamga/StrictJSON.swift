@@ -119,28 +119,65 @@ struct StrictJSONParser {
     }
 
     /// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`
+    /// Envelopes are parsed before their signature is checked, so a number is
+    /// judged over its bytes: no `String` or `Double` is built for it, except
+    /// for the rare lexeme whose magnitude is right at the double limit.
     private mutating func parseNumber() throws {
         let start = index
         if peek(UInt8(ascii: "-")) { index += 1 }
+        let integer = index
         if peek(UInt8(ascii: "0")) {
             index += 1
         } else {
             guard skipDigits() > 0 else { throw Failure(reason: "unexpected value") }
         }
+        let integerDigits = integer..<index
+        var fractionDigits = index..<index
         if peek(UInt8(ascii: ".")) {
             index += 1
+            let fraction = index
             guard skipDigits() > 0 else { throw Failure(reason: "malformed number") }
+            fractionDigits = fraction..<index
         }
+        var exponent = 0
         if peek(UInt8(ascii: "e")) || peek(UInt8(ascii: "E")) {
             index += 1
-            if peek(UInt8(ascii: "+")) || peek(UInt8(ascii: "-")) { index += 1 }
+            let isNegative = peek(UInt8(ascii: "-"))
+            if isNegative || peek(UInt8(ascii: "+")) { index += 1 }
+            let digits = index
             guard skipDigits() > 0 else { throw Failure(reason: "malformed number") }
+            exponent = Self.clampedValue(of: bytes[digits..<index]) * (isNegative ? -1 : 1)
         }
-        // The grammar above admits ASCII only, so the conversion cannot fail.
-        guard let lexeme = String(bytes: bytes[start..<index], encoding: .ascii),
-              let value = Double(lexeme), value.isFinite else {
-            throw Failure(reason: "number out of range")
+        guard isFinite(start..<index, integer: integerDigits, fraction: fractionDigits, exponent: exponent)
+        else { throw Failure(reason: "number out of range") }
+    }
+
+    /// Doubles reach 1.797…e308: a number whose leading significant digit
+    /// sits at 10^308 is decided by `Double` itself, below is finite, above
+    /// is not. Zero and anything that underflows are finite.
+    private func isFinite(
+        _ lexeme: Range<Int>, integer: Range<Int>, fraction: Range<Int>, exponent: Int
+    ) -> Bool {
+        let zero = UInt8(ascii: "0")
+        let magnitude: Int
+        if let first = integer.first(where: { bytes[$0] != zero }) {
+            magnitude = integer.upperBound - 1 - first + exponent
+        } else if let first = fraction.first(where: { bytes[$0] != zero }) {
+            magnitude = fraction.lowerBound - 1 - first + exponent
+        } else {
+            return true
         }
+        let maxMagnitude = 308
+        if magnitude != maxMagnitude { return magnitude < maxMagnitude }
+        let lexemeText = String(decoding: bytes[lexeme], as: UTF8.self)
+        return Double(lexemeText)?.isFinite ?? false
+    }
+
+    /// The decimal value of ASCII digits, saturating far beyond any exponent
+    /// that matters so a long run of digits cannot overflow.
+    private static func clampedValue(of digits: ArraySlice<UInt8>) -> Int {
+        let ceiling = 1_000_000
+        return digits.reduce(0) { min($0 * 10 + Int($1 - UInt8(ascii: "0")), ceiling) }
     }
 
     private mutating func skipDigits() -> Int {
@@ -187,7 +224,10 @@ struct StrictJSONParser {
             index += 1
             switch byte {
             case UInt8(ascii: "\""):
-                guard let text = String(bytes: out, encoding: .utf8) else {
+                // `String(bytes:encoding:)` drops a leading U+FEFF, so a key
+                // spelt BOM + "meta" would read as "meta" here and not to
+                // another parser. `validating:` keeps every scalar.
+                guard let text = String(validating: out, as: UTF8.self) else {
                     throw Failure(reason: "invalid UTF-8")
                 }
                 return text

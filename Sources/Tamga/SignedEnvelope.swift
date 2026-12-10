@@ -72,5 +72,3 @@ struct SignedEnvelope: Equatable {
     }
 }
 
-/// A JSON reader for exactly the envelope's grammar: objects and strings, with
-/// whitespace. Any other JSON value is a failure, since the envelope has none.

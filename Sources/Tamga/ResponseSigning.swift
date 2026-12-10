@@ -200,10 +200,16 @@ enum ResponseSignatureVerifier {
         let nonce: String
     }
 
+    /// The form check alone, without the `Int64` parse that follows it, so a
+    /// test can pin the pattern itself (ASCII digits, bounds, lower-case hex).
+    static func canonicalFormMatch(_ signatureInput: String, hasRequestBody: Bool) -> NSTextCheckingResult? {
+        guard let pattern = hasRequestBody ? fiveComponentPattern : fourComponentPattern else { return nil }
+        return pattern.firstMatch(
+            in: signatureInput, range: NSRange(signatureInput.startIndex..., in: signatureInput))
+    }
+
     private static func parse(signatureInput: String, hasRequestBody: Bool) -> InputParts? {
-        guard let pattern = hasRequestBody ? fiveComponentPattern : fourComponentPattern,
-              let match = pattern.firstMatch(
-                  in: signatureInput, range: NSRange(signatureInput.startIndex..., in: signatureInput)),
+        guard let match = canonicalFormMatch(signatureInput, hasRequestBody: hasRequestBody),
               let created = capture(1, of: match, in: signatureInput).flatMap({ Int64($0) }),
               let keyId = capture(2, of: match, in: signatureInput),
               let nonce = capture(3, of: match, in: signatureInput) else { return nil }

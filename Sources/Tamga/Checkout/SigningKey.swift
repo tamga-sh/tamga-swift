@@ -6,8 +6,10 @@ import Foundation
 /// The point of this type is key rotation. The account keeps every key it has
 /// ever used (`account_signing_keys`, `signing_keys.rs`), and a file signed
 /// before a rotation verifies only under the key that signed it, so a verifier
-/// holds the whole set and tries each key. See
-/// `LicenseFile.verifyWithClaims(signingKeys:licenseKey:now:)`.
+/// holds the whole set. Files and proofs try each usable key, retired ones
+/// included, without reading the `kid` they claim; a signed validation reply is
+/// checked only with the active key whose id, computed from its SPKI, equals the
+/// reply's `keyid`. See `LicenseFile.verifyWithClaims(signingKeys:licenseKey:now:)`.
 ///
 /// **The key set an application verifies against must be compiled into its
 /// build.** The memberwise initializer and `mlDsa87(publicKey:)` are there so a
@@ -135,8 +137,9 @@ public struct TamgaSigningKey: Equatable, Sendable {
     /// `publicKey`.
     ///
     /// A `false` here is worth reporting upstream; it is not something a client
-    /// can fix. Verification never consults a `kid`: every usable key is tried
-    /// against the signature, and a key set built by
+    /// can fix. The served `kid` is never used: files and proofs try every
+    /// usable key, a signed reply picks its key by the id *computed* from the
+    /// SPKI (`computedKeyId`), and a key set built by
     /// `TamgaClient.listSigningKeys()` already drops an entry whose served id
     /// disagrees with its key.
     public var keyIdIsSelfConsistent: Bool { computedKeyId == kid }
@@ -154,7 +157,9 @@ public struct TamgaSigningKey: Equatable, Sendable {
     }
 
     /// Whether this key is retired -- verification only, no longer signing.
-    public var isRetired: Bool { status == Self.retiredStatus }
+    /// A `retired` date counts even when `status` says otherwise, so a reply
+    /// is never checked against a key the server has dated as retired.
+    public var isRetired: Bool { status == Self.retiredStatus || retired != nil }
 }
 
 /// Failures of the key-set entry points: the key-set overloads of

@@ -14,8 +14,9 @@ extension MachineFile {
         // decrypt step ties it to this machine, so without this compare one
         // plain `.machine` file works on every machine. An encrypted file is
         // already bound, because the AES key is derived from the fingerprint.
-        if isPlain, !credentials.fingerprint.isEmpty,
-           !ConstantTime.equals(resource.attributes?.fingerprint ?? "", credentials.fingerprint) {
+        // An empty fingerprint is a mismatch, never a way to skip the compare.
+        if isPlain, credentials.fingerprint.isEmpty
+            || !ConstantTime.equals(resource.attributes?.fingerprint ?? "", credentials.fingerprint) {
             throw TamgaCheckoutError.fingerprintMismatch
         }
 

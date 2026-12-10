@@ -236,9 +236,10 @@ public struct LicenseFile: Sendable {
         }
 
         // A plain file carries the key in the clear, so nothing about the
-        // decrypt step tied it to the key the caller holds.
-        if !isEncrypted, !licenseKey.isEmpty, let signedKey = attributes.key,
-           !ConstantTime.equals(signedKey, licenseKey) {
+        // decrypt step tied it to the key the caller holds. An empty key is a
+        // mismatch: it must not switch the comparison off.
+        if !isEncrypted, let signedKey = attributes.key,
+           licenseKey.isEmpty || !ConstantTime.equals(signedKey, licenseKey) {
             throw TamgaCheckoutError.licenseKeyMismatch
         }
 
