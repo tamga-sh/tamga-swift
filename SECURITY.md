@@ -172,8 +172,9 @@ Each claim below names the code that implements it.
   ignored, and never a fallback to the unsigned body. The checks run in the contract's order: form
   (chosen by whether this SDK sent a body, full-match patterns with ASCII `[0-9]`), nonce,
   `sha-512` content digest of the decoded inner body, signature base rebuilt from this SDK's own
-  request, a 4627-byte signature verified only with the active key whose computed `kid` is the
-  reply's `keyid` (never a retired key: a reply is live), a strict-JSON inner body, and
+  request, a 4627-byte signature verified only with the live key (status exactly `"active"` and no
+  `retired` date; missing or unknown status is not live) whose computed `kid` is the reply's
+  `keyid`, a strict-JSON inner body, and
   `|created − ts| ≤ 60 s` against the signed `ts`. The client decodes the verified inner body.
 
 ## Known, Deliberate Non-Vulnerabilities

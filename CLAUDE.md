@@ -453,8 +453,9 @@ specification covers the full set, including analytics/EE items that don't touch
   are built with `String(validating:as:)`, which keeps a leading U+FEFF.
 - **Empty credentials are mismatches.** An empty licence key on a plain `.lic` or an empty
   fingerprint on a plain `.machine` must throw the mismatch error, never skip the compare
-  (`LicenseFile.verifiedPayload`, `MachineFile+Binding.swift`). `isRetired` is true for a
-  `retired` date as well as `status == "retired"`.
+  (`LicenseFile.verifiedPayload`, `MachineFile+Binding.swift`). Key status is an allowlist:
+  `isLive` is `status == "active" && retired == nil`, `isRetired` is `!isLive`, and
+  `listSigningKeys()` leaves a missing status empty (not live). Never default it to active.
 - **Offline license files are ML-DSA-87 only.** `alg` must be `base64+ml-dsa-87` or
   `aes-256-gcm+ml-dsa-87`, the payload must carry signed `meta` claims (`iat`/`exp`/`jti`/`kid`),
   and `exp` is enforced with a 60-second clock-skew tolerance
@@ -493,7 +494,7 @@ Contract: `../docs/plans/2026-11-30-security-hardening/` (`00-common-contract.md
   parsed strictly (no extra/duplicate member, also after escape decoding; string leaves only);
   `Transport.sendWithStatus` returns the decoded inner `body`, so decoders never see the envelope.
   There are no signature headers and content-coding is allowed (the signature is in the body).
-  The signature is verified only with the active (not retired) key whose computed `kid` equals
+  The signature is verified only with the live (`isLive`) key whose computed `kid` equals
   `keyid`, under context `tamga/validation-response/v1`; the digest is `sha-512`. The inner body
   must be strict JSON (`StrictJSON`), checked at the `(skew)` step. Failures name their step in parentheses
   (`(envelope)`, `(form)`, `(nonce)`, `(content_digest)`, `(signature)`, `(skew)`). The request body is serialised once (`OrderedJSON`, fixed member order,

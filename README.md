@@ -492,7 +492,10 @@ public key and drops an entry whose served `id` differs, or that is not an ML-DS
 a retired key of an earlier algorithm), so what comes back is only keys that can verify.
 
 Files and proofs verify under retired keys too, since they outlive a rotation. A signed validation
-reply does not: it is live, so it is only checked against the active key it names.
+reply does not: it is live, so it is only checked against the key it names, and only if that key
+is live (`isLive`: `status` exactly `"active"` and no `retired` date). A fetched key with no status
+is not live. A pinned key built with `mlDsa87(publicKey:)` is live unless you give it another
+status.
 
 ### Offline proofs
 
@@ -705,8 +708,8 @@ Every claim here names the code that implements it.
   the unsigned body. There are no signature headers: a 4627-byte signature overflows a reverse
   proxy's header buffer, so it travels in the body, and a content-coded reply verifies after the
   transport decodes it. The client decodes the verified inner `body`. The signature is ML-DSA-87
-  (context `tamga/validation-response/v1`), checked only with the active key whose computed `kid`
-  equals the reply's `keyid` (a retired key is never tried for a live reply), over the status, the `sha-512` digest of the inner body, the request method and
+  (context `tamga/validation-response/v1`), checked only with the live key (status exactly
+  `"active"`, no `retired` date) whose computed `kid` equals the reply's `keyid`, over the status, the `sha-512` digest of the inner body, the request method and
   path, **the digest of the exact request body bytes this SDK sent**, and the signature parameters. The body binding stops a relay
   stripping `scope.fingerprint` or `scope.entitlements` from your request and forwarding the signed
   `VALID` of the unscoped call. A request with a body must get the 5-component reply and a request
@@ -971,8 +974,9 @@ This release follows it with no compatibility mode:
   cases are removed and such a licence throws `.schemeNotSupported`.
   `TamgaSigningKeyError.keyIdNotApplicable` is removed: every machine file names its signing key.
 - **Signed replies** use the body envelope described in [Security notes](#security-notes); the
-  request no longer forces `Accept-Encoding: identity`. They verify only under an active key: a
-  retired key in the set is skipped for replies (files and proofs still accept it).
+  request no longer forces `Accept-Encoding: identity`. They verify only under a live key
+  (`TamgaSigningKey.isLive`: `status` exactly `"active"` and no `retired` date); any other key in
+  the set is skipped for replies (files and proofs still accept it).
 - **Key-set verification** throws `TamgaSigningKeyError.signatureVerificationFailed(available:)`
   (the set's kids) when no key verifies; `.unknownSigningKey(kid:available:)` is removed, because
   the `kid` a file names is no longer read before its signature passes.
@@ -983,8 +987,9 @@ This release follows it with no compatibility mode:
   the new `TamgaCheckoutError.invalidArgument`; only `.unlimited` turns the proof age check off.
 - **Empty credentials bind nothing, so they are refused.** A plain licence file verified with an
   empty licence key throws `.licenseKeyMismatch`, and a plain machine file with an empty
-  fingerprint throws `.fingerprintMismatch`, on every entry point. A signing key with a `retired`
-  date counts as retired even when `status` is missing or says otherwise.
+  fingerprint throws `.fingerprintMismatch`, on every entry point. Key status is an allowlist:
+  a key is live only with `status == "active"` and no `retired` date, so a fetched key with a
+  missing, unknown or differently cased status is not live (`isRetired` is `!isLive`).
 
 ## Documentation
 
