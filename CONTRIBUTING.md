@@ -14,6 +14,10 @@ The 6.2 floor comes from `apple/swift-crypto` 5.x, which declares Swift 6.2 as i
 5.x line carries the security fixes this SDK needs; see `SECURITY.md`). Xcode 26.2, which CI pins,
 ships Swift 6.2.3.
 
+Running the tests on Apple hardware needs macOS 26 (or an iOS 26 simulator): the package's
+deployment target is 26 because ML-DSA-87 is in CryptoKit only from there. Linux has no such
+floor.
+
 ## Commands
 
 ```bash
@@ -53,7 +57,7 @@ vendored BoringSSL, which this suite does not exercise, and the reported figure 
   Do not reach for `URLProtocol` stubbing: it is unreliable on swift-corelibs-foundation and would
   make the suite Apple-only. Never hit a live network from a unit test.
 - **Three CI jobs must pass**: macOS (lint + test + coverage), iOS (simulator), and Linux.
-- **Changes under `Crypto/`, `Checkout/` or `Proof.swift` require security review.** `CODEOWNERS`
+- **Changes under `Crypto/`, `Checkout/`, `ProofV3.swift`, `ResponseSigning.swift` or `SignedEnvelope.swift` require security review.** `CODEOWNERS`
   routes them accordingly, and the PR template carries the checkbox. A HIGH-severity finding on a
   crypto path blocks merge.
 - **Behavioural changes to the network surface** should also update

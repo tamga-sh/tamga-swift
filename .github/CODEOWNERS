@@ -6,6 +6,8 @@
 # Crypto-bearing paths require a security-focused reviewer on every change.
 /Sources/Tamga/Crypto/    @tamga-sh/sdk-maintainers @tamga-sh/security
 /Sources/Tamga/Checkout/    @tamga-sh/sdk-maintainers @tamga-sh/security
-/Sources/Tamga/Proof.swift    @tamga-sh/sdk-maintainers @tamga-sh/security
+/Sources/Tamga/ProofV3.swift    @tamga-sh/sdk-maintainers @tamga-sh/security
+/Sources/Tamga/ResponseSigning.swift    @tamga-sh/sdk-maintainers @tamga-sh/security
+/Sources/Tamga/SignedEnvelope.swift    @tamga-sh/sdk-maintainers @tamga-sh/security
 
 /.github/workflows/   @tamga-sh/sdk-maintainers
