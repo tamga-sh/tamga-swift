@@ -138,4 +138,15 @@ struct SigningKeyTests {
         let noneUsableWithEntries = TamgaSigningKeyError.noUsableSigningKey(available: ["old-1"])
         #expect(noneUsableWithEntries.errorDescription?.contains("old-1") == true)
     }
+
+    @Test("a retired date makes a key retired, whatever its status says")
+    func retiredDateMeansRetired() {
+        let spki = TestMlDsaKey().spkiBase64
+        let dated = TamgaSigningKey(
+            kid: "k", algorithm: TamgaSigningKey.mlDsa87Algorithm, publicKey: spki,
+            status: TamgaSigningKey.activeStatus, created: nil, retired: Date(timeIntervalSince1970: 0))
+        #expect(dated.isRetired)
+        #expect(!TamgaSigningKey.mlDsa87(publicKey: spki).isRetired)
+        #expect(TamgaSigningKey.mlDsa87(publicKey: spki, status: TamgaSigningKey.retiredStatus).isRetired)
+    }
 }

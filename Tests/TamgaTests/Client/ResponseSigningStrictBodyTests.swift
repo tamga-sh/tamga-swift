@@ -12,11 +12,12 @@ struct ResponseSigningStrictBodyTests {
     static let key = TestMlDsaKey()
 
     /// Re-signs a vector case over `body` with a test key, keeping the case's
-    /// request, nonce and `created`, as the server would.
-    static func resign(_ testCase: SignatureVectorCase, body: String) throws -> String {
+    /// request, nonce and `created`, as the server would. `keyId` is the
+    /// `keyid` the reply names (default: the test key's own).
+    static func resign(_ testCase: SignatureVectorCase, body: String, keyId: String? = nil) throws -> String {
         let vectors = try ResponseSignatureVectors.load()
         let input = testCase.response.envelopeSignatureInput
-            .replacingOccurrences(of: "keyid=\"\(vectors.kid)\"", with: "keyid=\"\(key.signingKey.kid)\"")
+            .replacingOccurrences(of: "keyid=\"\(vectors.kid)\"", with: "keyid=\"\(keyId ?? key.signingKey.kid)\"")
         let digest = { (bytes: Data) in "sha-512=:" + Data(SHA512.hash(data: bytes)).base64EncodedString() + ":" }
         var lines = [
             "\"@status\": \(testCase.response.status)",
@@ -50,6 +51,19 @@ struct ResponseSigningStrictBodyTests {
         let sent = try await ResponseSigningTests.send(testCase, signingKeys: [Self.key.signingKey], wire: wire)
         #expect(sent.error == nil)
         #expect(sent.data == Data(testCase.response.body.utf8))
+    }
+
+    /// The signature is genuine and its key is in the set, but the reply
+    /// names another `keyid`: the key is chosen by the id computed from its
+    /// SPKI, so nothing in the set is tried.
+    @Test("a valid signature from a held key fails when the reply names a keyid outside the set")
+    func keyIdOutsideTheSetFails() async throws {
+        let testCase = try Self.testCase()
+        let absent = "0123456789abcdef"
+        #expect(Self.key.signingKey.kid != absent)
+        let wire = try Self.resign(testCase, body: testCase.response.body, keyId: absent)
+        let sent = try await ResponseSigningTests.send(testCase, signingKeys: [Self.key.signingKey], wire: wire)
+        ResponseSigningTests.expectInvalid(sent, step: "signature", "keyid outside the set")
     }
 
     @Test("a correctly signed inner body that is not strict JSON fails at the skew step", arguments: [

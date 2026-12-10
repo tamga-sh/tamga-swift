@@ -42,7 +42,7 @@ struct StrictInputTests {
     @Test("a signed licence payload that is not strict JSON is offlineFileFormat, naming the reason",
           arguments: [
               (#","iat":1"#, "duplicate member 'iat'"),
-              (#","iat":1"#, "duplicate member 'iat'"),
+              (",\"\\u0069at\":1", "duplicate member 'iat'"),
               (#","x":NaN"#, "unexpected value"),
               (#","x":Infinity"#, "unexpected value"),
               (#","x":1e400"#, "number out of range"),
@@ -159,6 +159,28 @@ struct StrictInputTests {
     func handBuiltProofVerifies() throws {
         let verified = try Self.verifyProof(Self.proof(payload: Self.proofPayload), maxAge: .unlimited, now: Self.now)
         #expect(verified.machineId == "m")
+    }
+
+    /// A proof outlives a key rotation, so a retired key in the set still
+    /// verifies it (a live validation reply is the one place it does not).
+    @Test("a proof signed by a retired key verifies under a set holding that key as retired")
+    func retiredKeyVerifiesAProof() throws {
+        let current = TestMlDsaKey()
+        let retired = Self.builder.privateKey.signingKey(status: TamgaSigningKey.retiredStatus)
+        #expect(retired.isRetired)
+        let proof = Self.proof(payload: Self.proofPayload)
+        let verified = try MachineProof.verifyV3(
+            proof, signingKeys: [current.signingKey, retired],
+            expected: Self.expectation, maxAge: .unlimited, now: Self.now)
+        #expect(verified.machineId == "m")
+
+        // Without the retired key the same proof fails, so it was the one that verified.
+        let error = try #require(throws: TamgaSigningKeyError.self) {
+            try MachineProof.verifyV3(
+                proof, signingKeys: [current.signingKey],
+                expected: Self.expectation, maxAge: .unlimited, now: Self.now)
+        }
+        #expect(error == .signatureVerificationFailed(available: [current.signingKey.kid]))
     }
 
     @Test("a negative maxAge is invalidArgument; only .unlimited switches the age check off")

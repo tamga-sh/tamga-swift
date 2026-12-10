@@ -101,6 +101,22 @@ struct SigningKeysEndpointTests {
         #expect(keys.isEmpty)
     }
 
+    @Test("a fetched key with no status but a retired date counts as retired")
+    func missingStatusWithRetiredDateIsRetired() async throws {
+        let vectors = try MlDsaVectors.load()
+        let performer = MockPerformer()
+        await performer.enqueue(body: """
+        {"data":[{"type":"signing-keys","id":"\(vectors.key.kid)","attributes":{
+          "algorithm":"ml_dsa_87","publicKey":"\(vectors.key.publicKeySpkiB64)",
+          "retired":"2026-08-01T10:00:00Z"}}]}
+        """)
+        let keys = try await TamgaClient.mocked(performer).listSigningKeys()
+
+        #expect(keys.count == 1)
+        #expect(keys.first?.status == TamgaSigningKey.retiredStatus)
+        #expect(keys.first?.isRetired == true)
+    }
+
     /// Every attribute is optional in the wire struct, so one unexpected
     /// omission drops that row rather than failing the whole list.
     @Test("a row missing its key is dropped instead of failing the list")
