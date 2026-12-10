@@ -27,7 +27,7 @@ struct OfflineMachinePairTests {
     func exposesIdsAndRawPayload() throws {
         let spec = SignedFileBuilder.Machine()
         let verified = try MachineFile.parse(builder.machineFile(spec)).verifyWithClaims(
-            signingKeys: [builder.signingKey], scheme: .ed25519Sign,
+            signingKeys: [builder.signingKey], scheme: .mlDsa87Sign,
             licenseKey: SignedFileBuilder.licenseKey, fingerprint: SignedFileBuilder.fingerprint,
             options: MachineVerifyOptions(now: Self.now))
         #expect(verified.machine.licenseId == CheckoutFixture.licenseId)
@@ -39,7 +39,7 @@ struct OfflineMachinePairTests {
     func plainFingerprintBinding() {
         let error = checkoutError {
             _ = try MachineFile.parse(builder.machineFile()).verifyWithClaims(
-                signingKeys: [builder.signingKey], scheme: .ed25519Sign,
+                signingKeys: [builder.signingKey], scheme: .mlDsa87Sign,
                 licenseKey: SignedFileBuilder.licenseKey, fingerprint: "another-machine",
                 options: MachineVerifyOptions(now: Self.now))
         }
@@ -52,7 +52,7 @@ struct OfflineMachinePairTests {
             var options = options
             options.now = Self.now
             _ = try MachineFile.parse(builder.machineFile(machine)).verifyWithClaims(
-                signingKeys: [builder.signingKey], scheme: .ed25519Sign,
+                signingKeys: [builder.signingKey], scheme: .mlDsa87Sign,
                 licenseKey: SignedFileBuilder.licenseKey,
                 fingerprint: SignedFileBuilder.fingerprint, options: options)
         }
@@ -76,7 +76,7 @@ struct OfflineMachinePairTests {
         machine.iat = Self.now + 600
         let error = checkoutError {
             _ = try MachineFile.parse(builder.machineFile(machine)).verifyWithClaims(
-                signingKeys: [builder.signingKey], scheme: .ed25519Sign,
+                signingKeys: [builder.signingKey], scheme: .mlDsa87Sign,
                 licenseKey: SignedFileBuilder.licenseKey,
                 fingerprint: SignedFileBuilder.fingerprint,
                 options: MachineVerifyOptions(now: Self.now))

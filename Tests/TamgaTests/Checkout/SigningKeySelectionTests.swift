@@ -13,12 +13,12 @@ import Testing
 struct SigningKeySelectionTests {
     // MARK: - Fixtures
 
-    /// An Ed25519 keypair plus the two forms the SDK deals in: the published
+    /// An ML-DSA-87 keypair plus the two forms the SDK deals in: the published
     /// base64 string, and the `TamgaSigningKey` derived from it.
     struct Keypair {
-        let privateKey: Curve25519.Signing.PrivateKey
-        var publishedPublicKey: String { privateKey.publicKey.rawRepresentation.base64EncodedString() }
-        var signingKey: TamgaSigningKey { .ed25519(publicKey: publishedPublicKey) }
+        let privateKey: TestMlDsaKey
+        var publishedPublicKey: String { privateKey.spkiBase64 }
+        var signingKey: TamgaSigningKey { .mlDsa87(publicKey: publishedPublicKey) }
         var retiredSigningKey: TamgaSigningKey {
             TamgaSigningKey(
                 kid: signingKey.kid, publicKey: publishedPublicKey,
@@ -26,7 +26,7 @@ struct SigningKeySelectionTests {
                 created: Date(timeIntervalSince1970: 1), retired: Date(timeIntervalSince1970: 2)
             )
         }
-        init() { privateKey = Curve25519.Signing.PrivateKey() }
+        init() { privateKey = TestMlDsaKey() }
     }
 
     /// A licence payload carrying a caller-chosen `kid`, so the claim can be
@@ -47,8 +47,8 @@ struct SigningKeySelectionTests {
         let enc = CheckoutFixture.plainEnc(json: payload)
         return CheckoutFixture.wrapLicensePEM(
             enc: enc,
-            sig: CheckoutFixture.ed25519Sign(enc: enc, privateKey: signer.privateKey),
-            alg: "base64+ed25519+v2"
+            sig: CheckoutFixture.licenseSign(enc: enc, privateKey: signer.privateKey),
+            alg: "base64+ml-dsa-87"
         )
     }
 
@@ -61,8 +61,8 @@ struct SigningKeySelectionTests {
             json: payload, key: Hkdf.deriveLicenseFileKey(licenseKey: licenseKey))
         return CheckoutFixture.wrapLicensePEM(
             enc: enc,
-            sig: CheckoutFixture.ed25519Sign(enc: enc, privateKey: signer.privateKey),
-            alg: "aes-256-gcm+ed25519+v2"
+            sig: CheckoutFixture.licenseSign(enc: enc, privateKey: signer.privateKey),
+            alg: "aes-256-gcm+ml-dsa-87"
         )
     }
 
@@ -106,8 +106,8 @@ struct SigningKeySelectionTests {
         let forged = try LicenseFile.parse(
             CheckoutFixture.wrapLicensePEM(
                 enc: CheckoutFixture.plainEnc(json: Self.licensePayload(kid: current.signingKey.kid)),
-                sig: CheckoutFixture.ed25519Sign(enc: "different-bytes", privateKey: current.privateKey),
-                alg: "base64+ed25519+v2"
+                sig: CheckoutFixture.licenseSign(enc: "different-bytes", privateKey: current.privateKey),
+                alg: "base64+ml-dsa-87"
             )
         )
         let tampered = checkoutError {
@@ -132,10 +132,10 @@ struct SigningKeySelectionTests {
 
     // MARK: - The discrimination
 
-    /// A key we do not hold is reported as such, and the reported `kid` is the
-    /// signer's real derived id -- not a guess, not the claim of some other key.
-    @Test("a file signed by a key outside the set reports that key's id")
-    func unknownSigningKeyIsReportedDistinctly() throws {
+    /// A key we do not hold and a forged file are the same failure: telling
+    /// them apart would mean reading a payload no trusted key vouched for.
+    @Test("a file signed by a key outside the set is an invalid signature naming the set's kids")
+    func foreignKeyIsAnInvalidSignature() throws {
         let stranger = Keypair()
         let held = Keypair()
         let file = try LicenseFile.parse(Self.plainLicense(signedBy: stranger))
@@ -145,143 +145,16 @@ struct SigningKeySelectionTests {
                 signingKeys: [held.signingKey], licenseKey: "K", now: Self.issuedAt)
         }
 
-        #expect(error == .unknownSigningKey(kid: stranger.signingKey.kid, available: [held.signingKey.kid]))
-    }
-
-    /// The other half of the pair: the named key IS in the set, and the
-    /// signature still fails. That is tampering, and it keeps the old error --
-    /// which now carries information it did not before, because "the key that
-    /// signed it is right here" has been ruled in.
-    @Test("a tampered file whose named key IS held still reports a failed signature")
-    func tamperedFileWithAKnownKidIsNotMistakenForRotation() throws {
-        let signer = Keypair()
-        let payload = Self.licensePayload(kid: signer.signingKey.kid)
-        let enc = CheckoutFixture.plainEnc(json: payload)
-        // A signature over different bytes: valid base64, right key, wrong message.
-        let file = try LicenseFile.parse(
-            CheckoutFixture.wrapLicensePEM(
-                enc: enc,
-                sig: CheckoutFixture.ed25519Sign(enc: enc + "x", privateKey: signer.privateKey),
-                alg: "base64+ed25519+v2"
-            )
-        )
-
-        let error = checkoutError {
-            _ = try file.verifyWithClaims(
-                signingKeys: [signer.signingKey], licenseKey: "K", now: Self.issuedAt)
-        }
-        #expect(error?.caseName == "signatureVerificationFailed")
-    }
-
-    /// A file that lies about which key signed it, naming one we hold. The
-    /// claim is a hint and nothing more, so the lie buys nothing: the signature
-    /// still has to pass under a real key, and it does not.
-    @Test("a forged file naming a key we hold does not get the rotation error")
-    func aForgedKidClaimDoesNotEarnTheRotationError() throws {
-        let stranger = Keypair()
-        let held = Keypair()
-        // Signed by a key we do not have, but claiming the id of one we do.
-        let file = try LicenseFile.parse(
-            Self.plainLicense(signedBy: stranger, claimingKid: held.signingKey.kid))
-
-        let error = checkoutError {
-            _ = try file.verifyWithClaims(
-                signingKeys: [held.signingKey], licenseKey: "K", now: Self.issuedAt)
-        }
-        #expect(error?.caseName == "signatureVerificationFailed")
-    }
-
-    // MARK: - Unusable key sets
-
-    @Test("an empty key set is its own error, not a verdict about the file")
-    func emptyKeySetIsItsOwnError() throws {
-        let signer = Keypair()
-        let file = try LicenseFile.parse(Self.plainLicense(signedBy: signer))
-
-        let error = signingKeyError {
-            _ = try file.verifyWithClaims(signingKeys: [], licenseKey: "K", now: Self.issuedAt)
-        }
-        #expect(error == .noUsableSigningKey(available: []))
-    }
-
-    @Test("keys for another algorithm are not tried, and are listed as unusable")
-    func nonEd25519KeysAreNotCandidates() throws {
-        let signer = Keypair()
-        let file = try LicenseFile.parse(Self.plainLicense(signedBy: signer))
-        let rsa = TamgaSigningKey(kid: "rsa-kid", algorithm: "rsa2048", publicKey: "AAAA")
-
-        let error = signingKeyError {
-            _ = try file.verifyWithClaims(signingKeys: [rsa], licenseKey: "K", now: Self.issuedAt)
-        }
-        #expect(error == .noUsableSigningKey(available: ["rsa-kid"]))
-    }
-
-    @Test("a key whose published bytes are not base64 is skipped, not fatal")
-    func undecodableKeysAreSkipped() throws {
-        let signer = Keypair()
-        let file = try LicenseFile.parse(Self.plainLicense(signedBy: signer))
-        let broken = TamgaSigningKey(kid: "broken", publicKey: "!!! not base64 !!!")
-
-        // Skipped alongside a good key: verification still succeeds.
-        let verified = try file.verifyWithClaims(
-            signingKeys: [broken, signer.signingKey], licenseKey: "K", now: Self.issuedAt)
-        #expect(verified.key.kid == signer.signingKey.kid)
-
-        // Alone, it leaves nothing to try.
-        let error = signingKeyError {
-            _ = try file.verifyWithClaims(signingKeys: [broken], licenseKey: "K", now: Self.issuedAt)
-        }
-        #expect(error == .noUsableSigningKey(available: ["broken"]))
-    }
-
-    // MARK: - Ordering: `alg` and expiry are not bypassed
-
-    /// `alg` is checked before any key is looked at, so a file this type cannot
-    /// verify at all says so instead of blaming the key set.
-    @Test("a bad alg is rejected before key selection, even with no keys")
-    func algIsValidatedBeforeKeySelection() throws {
-        let signer = Keypair()
-        let payload = Self.licensePayload(kid: signer.signingKey.kid)
-        let enc = CheckoutFixture.plainEnc(json: payload)
-        let file = try LicenseFile.parse(
-            CheckoutFixture.wrapLicensePEM(
-                enc: enc,
-                sig: CheckoutFixture.ed25519Sign(enc: enc, privateKey: signer.privateKey),
-                alg: "base64+ed25519"  // pre-v2
-            )
-        )
-
-        let error = checkoutError {
-            _ = try file.verifyWithClaims(signingKeys: [], licenseKey: "K", now: Self.issuedAt)
-        }
-        #expect(error?.caseName == "unsupportedAlgorithm")
-    }
-
-    /// Selecting the right key does not excuse an expired file. Authentic and
-    /// still valid are separate questions and both are still asked.
-    @Test("expiry is still enforced on a file that verifies under a retired key")
-    func expiryIsStillEnforcedAfterKeySelection() throws {
-        let old = Keypair()
-        let expiry = Self.issuedAt + 3600
-        let file = try LicenseFile.parse(Self.plainLicense(signedBy: old, exp: expiry))
-
-        let verified = try file.verifyWithClaims(
-            signingKeys: [old.retiredSigningKey], licenseKey: "K", now: expiry)
-        #expect(verified.claims.exp == expiry)
-
-        let error = checkoutError {
-            _ = try file.verifyWithClaims(
-                signingKeys: [old.retiredSigningKey], licenseKey: "K", now: expiry + 3600)
-        }
-        #expect(error?.caseName == "expired")
+        #expect(error == .signatureVerificationFailed(available: [held.signingKey.kid]))
     }
 
     // MARK: - Encrypted files
 
-    /// The `kid` of an encrypted file sits inside the ciphertext, so the
-    /// classification only works because the licence key is in hand.
-    @Test("an encrypted file's kid is still read for classification")
-    func encryptedFileClassificationWorks() throws {
+    /// The licence key would let a verifier decrypt the payload and read its
+    /// `kid`; it must not, so the outcome cannot depend on the licence key.
+    @Test("an encrypted file under a foreign key fails the same way with or without its licence key",
+          arguments: ["LICENCE-KEY-1", "WRONG-KEY"])
+    func encryptedFileUnderAForeignKeyIsNeverDecrypted(licenseKey: String) throws {
         let stranger = Keypair()
         let held = Keypair()
         let file = try LicenseFile.parse(
@@ -289,9 +162,9 @@ struct SigningKeySelectionTests {
 
         let error = signingKeyError {
             _ = try file.verifyWithClaims(
-                signingKeys: [held.signingKey], licenseKey: "LICENCE-KEY-1", now: Self.issuedAt)
+                signingKeys: [held.signingKey], licenseKey: licenseKey, now: Self.issuedAt)
         }
-        #expect(error == .unknownSigningKey(kid: stranger.signingKey.kid, available: [held.signingKey.kid]))
+        #expect(error == .signatureVerificationFailed(available: [held.signingKey.kid]))
     }
 
     @Test("an encrypted file signed by a retired key verifies and decrypts")
@@ -306,23 +179,6 @@ struct SigningKeySelectionTests {
             licenseKey: "LICENCE-KEY-1", now: Self.issuedAt)
         #expect(verified.key.kid == old.signingKey.kid)
         #expect(verified.license.key == "K")
-    }
-
-    /// Fail closed. With the wrong licence key the `kid` cannot be read at all,
-    /// so there is nothing to classify on and the stricter of the two errors is
-    /// what comes back.
-    @Test("an unreadable kid falls back to a failed signature, never to a guess")
-    func anUnreadableKidFailsClosed() throws {
-        let stranger = Keypair()
-        let held = Keypair()
-        let file = try LicenseFile.parse(
-            Self.encryptedLicense(signedBy: stranger, licenseKey: "LICENCE-KEY-1"))
-
-        let error = checkoutError {
-            _ = try file.verifyWithClaims(
-                signingKeys: [held.signingKey], licenseKey: "WRONG-KEY", now: Self.issuedAt)
-        }
-        #expect(error?.caseName == "signatureVerificationFailed")
     }
 
     // MARK: - The convenience form

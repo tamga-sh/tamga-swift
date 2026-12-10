@@ -12,10 +12,9 @@ struct MachineFileCertificate: Decodable {
     /// The signature over `enc`'s string bytes, base64-encoded. Covers `enc`
     /// and nothing else -- `alg` and `sig` are outside it.
     let sig: String
-    /// The algorithm identifier: `"<encoding>+<signing suffix>+v2"`. Parsed by
-    /// `MachineFileAlgorithm`, which also explains why it is parsed rather
-    /// than substring-matched. NEVER used to select the verifier -- see
-    /// `MachineFile`'s type-level remarks.
+    /// The algorithm identifier, matched exactly by `OfflineFileAlgorithm`.
+    /// Read only to branch on encryption, never to select a verifier: there is
+    /// only one.
     let alg: String
 }
 
@@ -27,22 +26,21 @@ struct MachineFileCertificate: Decodable {
 /// ```
 /// Same inner `{enc, sig, alg}` JSON shape as `LicenseFile`.
 ///
-/// GOTCHA: signing scheme is taken from the LICENSE's `scheme` field
-/// (`LicenseScheme`), NOT hardcoded Ed25519 like license checkout. This
-/// type's verify dispatch selects Ed25519 / RSA-PKCS1 / RSA-PSS / ECDSA-P256
-/// based on a caller-supplied `LicenseScheme` parameter -- NEVER by parsing
-/// this file's own `alg` string, since `RSA_2048_PKCS1_SIGN` and
-/// `RSA_2048_JWT_RS256` both serialize to the same `"rsa-sha256"` `alg`
-/// suffix server-side (an algorithm-confusion risk if dispatch were keyed on
-/// the self-declared string instead of the caller's own trusted scheme
-/// value). An unset license scheme (`.none`) defaults to Ed25519, matching
-/// server behavior.
+/// Signed with ML-DSA-87 (FIPS 204, pure) under the account's key, exactly like
+/// a licence file, with the context string `tamga/machine-file/v1`: `alg` is
+/// `base64+ml-dsa-87` or `aes-256-gcm+ml-dsa-87`, and nothing else is accepted.
 ///
-/// `RSA_2048_JWT_RS256` is explicitly rejected server-side for machine files
-/// (`422 SCHEME_NOT_SUPPORTED`) -- this type's verifier does NOT implement
-/// or attempt JWT/RS256 verification for machine files; it throws
-/// `TamgaCheckoutError.schemeNotSupported` immediately rather than silently
-/// no-op-ing.
+/// SECURITY -- the context comes from the caller, never from the file. Calling
+/// this type says "I expect a machine file", so verification always uses the
+/// machine-file context. The `BEGIN` label is outside the signed bytes and is
+/// attacker-controlled: `parse` requires it to be exactly `MACHINE FILE` and
+/// rejects anything else, and it is never mapped to a context.
+///
+/// The `scheme` parameter on the verify methods is the licence's own `scheme`
+/// and is there to refuse a record that declares anything other than
+/// ML-DSA-87: `.none` (unset) and `.mlDsa87Sign` verify, an unrecognised scheme
+/// throws `TamgaCheckoutError.schemeNotSupported`. It never selects an
+/// algorithm.
 ///
 /// Encryption key derivation is HKDF-SHA256 (`Hkdf.deriveMachineFileKey`):
 /// `salt = "tamga:machine-file-key-v1"`, `ikm = <license key>`,
@@ -51,15 +49,11 @@ struct MachineFileCertificate: Decodable {
 /// the same key. Decryption here requires BOTH the license key AND the target
 /// machine's fingerprint, which is what binds a machine file to one machine.
 ///
-/// Like a license file, a machine file IS subject to the `+v2` `alg` check and
-/// DOES carry signed `meta` claims. Both statements were once false and the
-/// doc comment they replace asserted the opposite: `check_out_machine.rs` now
-/// signs `{"data": <machine>, "meta": {iat, exp, jti, kid}}`, and
-/// `machine_file_alg_str` now appends a mandatory `+v2`. A verifier that reads
-/// neither accepts a v1 file and lets an expired machine file verify forever,
-/// which is what this type used to do.
+/// Like a license file, a machine file carries signed `meta` claims: the server
+/// signs `{"data": <machine>, "meta": {iat, exp, jti, kid}}`. A verifier that
+/// ignores them lets an expired machine file verify forever.
 ///
-/// `exp` is optional by design: `check_out_machine.rs` sets it from `ttl`, and
+/// `exp` is optional by design: the server sets it from `ttl`, and
 /// a checkout made without a `ttl` produces a file with no `exp` that
 /// genuinely never expires. Absence is legitimate and is not an error.
 /// Presence is enforced, against the same 60-second skew tolerance the license
@@ -70,13 +64,9 @@ struct MachineFileCertificate: Decodable {
 /// days) -- the SDK's checkout call validates this client-side too, to fail
 /// fast, in addition to handling the server's `422 TTL_INVALID`.
 ///
-/// Pass the public key exactly as the server's account resource publishes it.
-/// Ed25519 is 32 raw bytes; ECDSA P-256 is the 65-byte uncompressed X9.63
-/// point; RSA is PKCS#1 `RSAPublicKey` DER. X.509 `SubjectPublicKeyInfo` is
-/// also accepted for both RSA and ECDSA, so a caller who already normalised to
-/// SPKI is not broken by this. The ECDSA case is not a convenience: requiring
-/// SPKI there meant no genuine ECDSA machine file could be verified at all --
-/// see `Crypto/Ecdsa.swift`.
+/// Pass the public key exactly as the server's account resource publishes it:
+/// the 2614-byte `SubjectPublicKeyInfo` DER of the account's ML-DSA-87 key
+/// (`mlDsa87PublicKey`), decoded from base64.
 public struct MachineFile: Sendable {
     private static let beginMarker = "-----BEGIN MACHINE FILE-----"
     private static let endMarker = "-----END MACHINE FILE-----"
@@ -101,6 +91,7 @@ public struct MachineFile: Sendable {
 
         let certificate: MachineFileCertificate
         do {
+            try StrictJSON.validate(jsonBytes)
             certificate = try TamgaJSONCoding.decoder.decode(MachineFileCertificate.self, from: jsonBytes)
         } catch {
             throw TamgaCheckoutError.offlineFileFormat("Machine file certificate JSON is malformed: \(error)")
@@ -117,63 +108,35 @@ public struct MachineFile: Sendable {
         }
     }
 
-    /// Checks the file's self-declared `alg` and returns it parsed.
+    /// Checks the licence's scheme and the file's self-declared `alg`, and
+    /// returns the latter parsed.
     ///
-    /// Two separate jobs, in this order:
-    ///
-    /// 1. Refuse `.rsa2048JwtRs256` outright, before the string is even looked
-    ///    at. It has no verifiable machine-file form at all.
-    /// 2. Parse `alg` -- which rejects a missing `+v2` marker and an
-    ///    unrecognised encoding prefix -- then check the signing suffix it
-    ///    declares against the suffix the server emits for `scheme`.
-    ///
-    /// Step 2 is a CROSS-CHECK, not dispatch. `scheme` still decides which
-    /// verifier runs, and `scheme` comes from the caller's own license record;
-    /// the file gets a veto over a mismatch and no say beyond that. The
-    /// distinction is load-bearing: `RSA_2048_PKCS1_SIGN` and
-    /// `RSA_2048_JWT_RS256` produce the identical `rsa-sha256` suffix, so a
-    /// verifier that read the scheme out of `alg` could not tell them apart.
-    func validatedAlgorithm(scheme: LicenseScheme) throws -> MachineFileAlgorithm {
-        guard let expectedSuffix = MachineFileAlgorithm.signingSuffix(for: scheme) else {
+    /// The scheme is refused first, before the string is looked at: an
+    /// unrecognised scheme is not an ML-DSA-87 licence and has no verifiable
+    /// form.
+    func validatedAlgorithm(scheme: LicenseScheme) throws -> OfflineFileAlgorithm {
+        guard scheme.isSupported else {
             throw TamgaCheckoutError.schemeNotSupported(
-                "RSA_2048_JWT_RS256 is rejected server-side for machine files (422 SCHEME_NOT_SUPPORTED) " +
-                "and is not implemented client-side either -- this SDK never attempts JWT/RS256 verification."
-            )
+                "The license declares signing scheme '\(scheme.rawValue)', which this SDK does not "
+                    + "support. Only ML_DSA_87_SIGN (or an unset scheme) is verifiable.")
         }
-
-        let algorithm = try MachineFileAlgorithm.parse(certificate.alg)
-
-        guard algorithm.signingSuffix == expectedSuffix else {
-            throw TamgaCheckoutError.unsupportedAlgorithm(
-                "Machine file algorithm '\(certificate.alg)' declares signing suffix " +
-                "'\(algorithm.signingSuffix)', but the license's scheme (\(scheme.rawValue)) is signed as " +
-                "'\(expectedSuffix)'. The scheme, not the file, decides which verifier runs -- so a file that " +
-                "disagrees with it is refused rather than verified under either."
-            )
-        }
-
-        return algorithm
+        return try OfflineFileAlgorithm.parse(certificate.alg, kind: "machine")
     }
 
-    /// Verifies the signature against the account's public key, dispatching
-    /// by the caller-supplied `scheme` -- NEVER by parsing this file's own
-    /// `alg` string. See type-level remarks for the algorithm-confusion
-    /// rationale.
+    /// Verifies the signature against the account's public key (SPKI DER).
     ///
-    /// - Throws: `TamgaCheckoutError.schemeNotSupported` if `scheme` is
-    ///   `.rsa2048JwtRs256` -- never implemented for machine files;
-    ///   `.unsupportedAlgorithm` if `alg` is not a well-formed v2 machine-file
-    ///   algorithm string, or names a different signing algorithm than
-    ///   `scheme`.
+    /// - Throws: `TamgaCheckoutError.schemeNotSupported` if `scheme` is not
+    ///   `.none` or `.mlDsa87Sign`; `.unsupportedAlgorithm` if `alg` is not
+    ///   one of the two ML-DSA-87 strings.
     public func verify(scheme: LicenseScheme, publicKey: Data) throws -> Bool {
         _ = try validatedAlgorithm(scheme: scheme)
-        return verifySignature(scheme: scheme, publicKey: publicKey)
+        return verifySignature(publicKey: publicKey)
     }
 
     /// The signature check on its own, with `alg` already validated by the
     /// caller. Split out so `verifyWithClaims` can hold the parsed algorithm
     /// it needs for the payload branch without parsing twice.
-    func verifySignature(scheme: LicenseScheme, publicKey: Data) -> Bool {
+    func verifySignature(publicKey: Data) -> Bool {
         guard let signature = Data(base64Encoded: certificate.sig) else {
             return false
         }
@@ -182,22 +145,8 @@ public struct MachineFile: Sendable {
         // covers only `enc`: `alg` and `sig` are outside it, which is why
         // `validatedAlgorithm` exists.
         let message = Data(certificate.enc.utf8)
-
-        switch scheme {
-        case .rsa2048JwtRs256:
-            // Unreachable: `validatedAlgorithm` throws for this scheme before
-            // any caller reaches here. Kept as an explicit fail-closed branch
-            // rather than relying on that ordering never changing.
-            return false
-        case .none, .ed25519Sign:
-            return Ed25519.verify(publicKey: publicKey, message: message, signature: signature)
-        case .rsa2048Pkcs1Sign:
-            return Rsa.verifyPkcs1(publicKeyDER: publicKey, message: message, signature: signature)
-        case .rsa2048Pkcs1PssSign:
-            return Rsa.verifyPss(publicKeyDER: publicKey, message: message, signature: signature)
-        case .ecdsaP256Sign:
-            return Ecdsa.verify(publicKey: publicKey, message: message, signature: signature)
-        }
+        return MlDsa87.verify(
+            publicKeySPKI: publicKey, message: message, signature: signature, context: .machineFile)
     }
 
     /// Full verify pipeline: verifies the signature (fails closed), then
@@ -209,8 +158,7 @@ public struct MachineFile: Sendable {
     /// supply a trusted timestamp instead of the local clock, or to read the
     /// claims back.
     ///
-    /// - Parameter scheme: the license's signing scheme -- drives verifier
-    ///   dispatch, see type-level remarks.
+    /// - Parameter scheme: the license's `scheme`; see type-level remarks.
     /// - Parameter licenseKey: HKDF input keying material for an encrypted
     ///   file. Ignored for a plain file, but still required for a uniform call
     ///   shape across both.
@@ -298,17 +246,17 @@ public struct MachineFile: Sendable {
         // attacker a parser to aim at.
         let algorithm = try validatedAlgorithm(scheme: scheme)
 
-        guard verifySignature(scheme: scheme, publicKey: publicKey) else {
+        guard verifySignature(publicKey: publicKey) else {
             throw TamgaCheckoutError.signatureVerificationFailed
         }
 
-        if options.requireEncrypted && algorithm.encoding != .aes256Gcm {
+        if options.requireEncrypted && !algorithm.isEncrypted {
             throw TamgaCheckoutError.encryptionRequired
         }
 
         let jsonBytes: Data
-        switch algorithm.encoding {
-        case .aes256Gcm:
+        switch algorithm {
+        case .encrypted:
             // NOT a single base64 blob with a 12-byte nonce sliced off the
             // front -- that is what this SDK did, and it could not open a
             // single encrypted machine file the server ever issued. See
@@ -317,8 +265,8 @@ public struct MachineFile: Sendable {
             jsonBytes = try EncryptedPayloadDecryptor.decryptDotSeparated(
                 certificate.enc, key: key, context: "Encrypted machine file"
             )
-        case .base64:
-            // Branch on the encoding prefix from `alg`, never on whether a `.`
+        case .plain:
+            // Branch on the encoding from `alg`, never on whether a `.`
             // happens to appear: base64's own alphabet excludes `.`, but
             // deciding by content would let the payload pick its own decoder.
             guard let payloadBytes = Data(base64Encoded: certificate.enc) else {
@@ -329,42 +277,24 @@ public struct MachineFile: Sendable {
 
         let payload: JSONAPIPayload<MachineAttributes>
         do {
+            try StrictJSON.validate(jsonBytes)
             payload = try TamgaJSONCoding.decoder.decode(JSONAPIPayload<MachineAttributes>.self, from: jsonBytes)
         } catch {
             throw TamgaCheckoutError.offlineFileFormat("Machine file payload JSON is malformed: \(error)")
         }
 
-        // Second line behind the `+v2` gate: a file that got past the alg check
-        // must not then reach the expiry check with nothing to check.
+        // Second line behind the `alg` gate: a file that got past it must not
+        // then reach the expiry check with nothing to check.
         guard let claims = payload.meta else {
             throw TamgaCheckoutError.offlineFileFormat(
-                "Machine file payload is missing the signed 'meta' claims (this looks like a pre-v2 file)."
+                "Machine file payload is missing the signed 'meta' claims."
             )
         }
 
         try checkBinding(
-            payload.data, claims: claims, isPlain: algorithm.encoding == .base64,
+            payload.data, claims: claims, isPlain: !algorithm.isEncrypted,
             credentials: credentials, options: options)
         return VerifiedMachine(
             machine: Machine.fromResource(payload.data), claims: claims, rawPayload: jsonBytes)
-    }
-
-    func unverifiedClaims(
-        algorithm: MachineFileAlgorithm, licenseKey: String, fingerprint: String
-    ) -> LicenseFileClaims? {
-        let jsonBytes: Data
-        switch algorithm.encoding {
-        case .aes256Gcm:
-            let key = Hkdf.deriveMachineFileKey(licenseKey: licenseKey, fingerprint: fingerprint)
-            guard let decrypted = try? EncryptedPayloadDecryptor.decryptDotSeparated(
-                certificate.enc, key: key, context: "Encrypted machine file"
-            ) else { return nil }
-            jsonBytes = decrypted
-        case .base64:
-            guard let payloadBytes = Data(base64Encoded: certificate.enc) else { return nil }
-            jsonBytes = payloadBytes
-        }
-        return try? TamgaJSONCoding.decoder
-            .decode(JSONAPIPayload<MachineAttributes>.self, from: jsonBytes).meta
     }
 }

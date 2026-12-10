@@ -1,6 +1,9 @@
 import Foundation
 
-/// Loads the shared cross-SDK vector files from the test bundle.
+/// Loads the shared cross-SDK vector files from the test bundle. They are copied
+/// verbatim from tamga-api `tests/fixtures/`; ML-DSA-87 signing is hedged, so
+/// they are verify-only: never compare a signature this repo produces with one
+/// in them.
 enum VectorFixture {
     static func data(_ name: String) throws -> Data {
         guard let url = Bundle.module.url(
@@ -11,35 +14,67 @@ enum VectorFixture {
     }
 
     static func decode<T: Decodable>(_ type: T.Type, _ name: String) throws -> T {
-        try JSONDecoder().decode(type, from: data(name))
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(type, from: data(name))
     }
 }
 
-struct ProofV2Expected: Decodable {
+// MARK: - ml_dsa_vectors.json
+
+struct MlDsaVectors: Decodable {
+    struct Key: Decodable {
+        let publicKeySpkiB64: String
+        let privateKeyPkcs8B64: String
+        let kid: String
+    }
+
+    struct File: Decodable {
+        let payloadJson: String
+        let certificate: String
+        let licenseKey: String?
+    }
+
+    struct LicenceFiles: Decodable {
+        let plain: File
+        let encrypted: File
+    }
+
+    struct WrongContext: Decodable {
+        let machineFileSignedAsLicenceFile: String
+        let licenceFileSignedAsMachineFile: String
+        let machineFileSignedWithEmptyContext: String
+        let offlineProofs: [String: String]
+        let validationResponses: [SignatureVectorCase]
+    }
+
+    let version: Int
+    let contexts: [String: String]
+    let key: Key
+    let otherPublicKeySpkiB64: String
+    let licenceFile: LicenceFiles
+    let machineFile: File
+    let wrongContext: WrongContext
+    let offlineProof: ProofV3Vectors.Case
+    let signedValidation: SignatureVectorCase
+
+    static func load() throws -> MlDsaVectors {
+        try VectorFixture.decode(MlDsaVectors.self, "ml_dsa_vectors")
+    }
+}
+
+// MARK: - offline-proof-v3.json
+
+struct ProofV3Expected: Decodable {
     let accountId: String
     let machineId: String
     let fingerprint: String
     let licenseId: String
     let productId: String
-    let datasetNonce: String
-
-    private enum CodingKeys: String, CodingKey {
-        case accountId = "account_id", machineId = "machine_id", fingerprint
-        case licenseId = "license_id", productId = "product_id", dataset
-    }
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        accountId = try container.decode(String.self, forKey: .accountId)
-        machineId = try container.decode(String.self, forKey: .machineId)
-        fingerprint = try container.decode(String.self, forKey: .fingerprint)
-        licenseId = try container.decode(String.self, forKey: .licenseId)
-        productId = try container.decode(String.self, forKey: .productId)
-        datasetNonce = try container.decode([String: String].self, forKey: .dataset)["nonce"] ?? ""
-    }
+    let dataset: [String: String]
 }
 
-struct ProofV2Vectors: Decodable {
+struct ProofV3Vectors: Decodable {
     struct Case: Decodable {
         let name: String
         let proof: String
@@ -48,13 +83,15 @@ struct ProofV2Vectors: Decodable {
 
     let publicKeyB64: String
     let kid: String
-    let expected: ProofV2Expected
+    let expected: ProofV3Expected
     let cases: [Case]
 
-    private enum CodingKeys: String, CodingKey {
-        case publicKeyB64 = "public_key_b64", kid, expected, cases
+    static func load() throws -> ProofV3Vectors {
+        try VectorFixture.decode(ProofV3Vectors.self, "offline-proof-v3")
     }
 }
+
+// MARK: - response-signature.json
 
 struct SignatureVectorRequest: Decodable {
     let method: String
@@ -68,25 +105,23 @@ struct SignatureVectorOutcome: Decodable {
     let verification: String
     let failedStep: String?
     let clientScopeAssertion: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case verification
-        case failedStep = "failed_step"
-        case clientScopeAssertion = "client_scope_assertion"
-    }
 }
 
 struct SignatureVectorResponse: Decodable {
     let status: Int
+    /// The body the envelope carries, as the server would have sent it unsigned.
     let body: String
-    let headers: [String: String]
+    /// The signed wire body.
+    let envelope: String
 }
 
-struct SignatureVectorCase: Decodable {
+struct SignatureVectorCase: Decodable, CustomStringConvertible {
     let name: String
     let request: SignatureVectorRequest
     let response: SignatureVectorResponse
     let outcome: SignatureVectorOutcome
+
+    var description: String { name }
 
     /// The nonce the SDK sends for this case.
     var nonce: String {
@@ -106,16 +141,14 @@ struct SignatureVectorCase: Decodable {
 
 struct ResponseSignatureVectors: Decodable {
     let version: Int
+    let algorithm: String
     let publicKeyB64: String
     let kid: String
     let otherPublicKeyB64: String
     let expectedProductId: String
     let cases: [SignatureVectorCase]
 
-    private enum CodingKeys: String, CodingKey {
-        case version, kid, cases
-        case publicKeyB64 = "public_key_b64"
-        case otherPublicKeyB64 = "other_public_key_b64"
-        case expectedProductId = "expected_product_id"
+    static func load() throws -> ResponseSignatureVectors {
+        try VectorFixture.decode(ResponseSignatureVectors.self, "response-signature")
     }
 }

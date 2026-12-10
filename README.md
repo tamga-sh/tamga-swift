@@ -11,7 +11,8 @@ Two independent surfaces, either usable without the other:
 - **`LicenseFile`, `MachineFile` and `MachineProof`** verify `.lic`/`.machine` files and offline
   proofs with **no network access at all**, once your account's public key is embedded in the app.
 
-Runs on macOS 13+, iOS 16+ and Linux, with an 80% line-coverage gate in CI.
+Runs on macOS 26+, iOS 26+ and Linux, with an 80% line-coverage gate in CI. Every signature it
+verifies is ML-DSA-87 (FIPS 204), a post-quantum scheme; see [Signatures](#signatures-ml-dsa-87).
 
 **Integrating for real?** Read [Secure integration checklist](#secure-integration-checklist) first.
 One Tamga account signs every product it owns with one key set, so a file or a server reply for
@@ -42,12 +43,18 @@ Then add the `Tamga` product to your target:
 )
 ```
 
-Requires a Swift 6.2 toolchain (Xcode 26 or newer), macOS 13+ or iOS 16+.
+Requires a Swift 6.2 toolchain (Xcode 26 or newer) and macOS 26+ or iOS 26+, or Linux.
+
+**Why 26.** ML-DSA-87 is in CryptoKit only from the 26 releases (`MLDSA87`), and swift-crypto
+re-exports CryptoKit on Apple platforms, so there is no ML-DSA implementation an earlier Apple OS
+can reach. On Linux swift-crypto supplies the same `MLDSA87` API from its bundled BoringSSL. The
+SDK refuses to fall back to any other algorithm, so an app that must run on macOS 15 or iOS 18 has
+to stay on 1.7.x, which verifies signatures the current server no longer produces.
 
 ## Quickstart
 
 Verify a license file that was checked out for a given license key. `parse` reads the PEM
-envelope, `verifyAndDecrypt` checks the Ed25519 signature, decrypts the payload, and enforces the
+envelope, `verifyAndDecrypt` checks the ML-DSA-87 signature, decrypts the payload, and enforces the
 file's signed expiry **and** the licence's own state (a suspended or expired licence throws).
 Say which product you are, and refuse plain files:
 
@@ -78,7 +85,9 @@ func activate(licenseFile pem: String, licenseKey: String, publicKey: Data, prod
 }
 ```
 
-`publicKey` is your account's raw 32-byte Ed25519 public key, shipped inside your app. Every
+`publicKey` is your account's ML-DSA-87 public key, shipped inside your app: the account's
+`mlDsa87PublicKey` (or a key-set entry's `publicKey`), base64-decoded, which is the 2614-byte
+`SubjectPublicKeyInfo` DER. Every
 failure is a case of [`TamgaCheckoutError`](Sources/Tamga/Errors.swift); nothing here silently
 returns an unverified `License`. For a licence file **and** its machine file, prefer
 `TamgaOffline.verifyLicenseAndMachine` (see the checklist below).
@@ -361,17 +370,17 @@ func claims(for pem: String, licenseKey: String, publicKey: Data, serverNow: Int
 }
 ```
 
-**Format v2 is required.** A `.lic` file's `alg` must be `base64+ed25519+v2` or
-`aes-256-gcm+ed25519+v2`, and its payload must carry the signed `meta` claims (`iat`, `exp`,
-`jti`, `kid`). v1 files are rejected outright, with no fallback path — if you hold files issued
-before v2, re-issue them. See [SECURITY.md](SECURITY.md#offline-license-file-format-v2-compatibility-warning)
-for why the break was worth it.
+**Only ML-DSA-87 files verify.** A `.lic` file's `alg` must be exactly `base64+ml-dsa-87` or
+`aes-256-gcm+ml-dsa-87`, and its payload must carry the signed `meta` claims (`iat`, `exp`,
+`jti`, `kid`). A file from an older server (`…+ed25519+v2`, `…+ecdsa-p384+v2`, …) is rejected
+outright, with no fallback path: check it out again. See
+[SECURITY.md](SECURITY.md#ml-dsa-87-signatures-compatibility-warning) for the upgrade.
 
 ### Machine files (`.machine`)
 
-Machine files are signed with the license's own scheme, and you pass that scheme in — the file's
-self-declared `alg` is never trusted to pick the verifier. Decryption needs both the license key
-and the fingerprint of the machine the file was issued for:
+Machine files are ML-DSA-87-signed like licence files. You pass the licence's `scheme` in, and
+the file's self-declared `alg` never picks the verifier. Decryption needs both the license key and
+the fingerprint of the machine the file was issued for:
 
 ```swift
 import Foundation
@@ -393,17 +402,15 @@ func verifyMachineFile(
 }
 ```
 
-`scheme` is `.ed25519Sign` (also the default for a license with no scheme set),
-`.rsa2048Pkcs1Sign`, `.rsa2048Pkcs1PssSign` or `.ecdsaP256Sign`. `.rsa2048JwtRs256` throws
-`TamgaCheckoutError.schemeNotSupported` — machine files are never JWT-signed.
+`scheme` is `LicenseScheme(wireValue: license.scheme)`: `.mlDsa87Sign` (`ML_DSA_87_SIGN`) or
+`.none` (unset, which the server treats as `ML_DSA_87_SIGN`). Any other value, including a scheme
+an older server issued (`ED25519_SIGN`, `ECDSA_P384_SIGN`, `RSA_2048_*`), is `.unknown` and
+throws `TamgaCheckoutError.schemeNotSupported`.
 
-Pass the public key exactly as the API gives it to you. Ed25519 is 32 raw bytes; ECDSA P-256 is
-the 65-byte uncompressed point the account resource publishes (X.509 `SubjectPublicKeyInfo` is
-also accepted); RSA is DER, either PKCS#1 `RSAPublicKey` or `SubjectPublicKeyInfo`.
-
-Machine files are format v2, exactly as license files are: `alg` must end `+v2`, the signed
-payload carries `meta` claims, and `exp` is enforced with the same 60-second tolerance. A file
-whose checkout carried no `ttl` has no `exp` and genuinely never expires.
+The public key is the 2614-byte SPKI DER, as for licence files. `alg` must be exactly
+`base64+ml-dsa-87` or `aes-256-gcm+ml-dsa-87`, the signed payload carries `meta` claims, and `exp`
+is enforced with the same 60-second tolerance. A file whose checkout carried no `ttl` has no `exp`
+and genuinely never expires.
 
 > **A plain machine file is bound to its machine by comparison.** An encrypted file is bound
 > because `fingerprint` is the HKDF `info`: issued for another machine, it fails to decrypt. A
@@ -434,8 +441,9 @@ let (machine, claims) = try MachineFile.parse(pem).verifyWithClaims(
 ### Key rotation
 
 A file signed before the account rotated its signing key does not verify against the current key.
-Pass a **key set** instead of a single key and it does — and, just as importantly, a file signed by
-a key you do not have stops being indistinguishable from a forged one:
+Pass a **key set** instead of a single key and it does. Every usable key in the set is tried; the
+`kid` a file or proof names is outside what you can trust before the signature passes, so it is
+never consulted, and a file no key verifies is never decoded or decrypted to explain the failure:
 
 ```swift
 import Foundation
@@ -451,23 +459,23 @@ func verify(pem: String, licenseKey: String, keys: [TamgaSigningKey], serverNow:
         if result.key.isRetired {
             // Authentic, but issued before the last rotation. Time for a fresh checkout.
         }
-    } catch let error as TamgaSigningKeyError {
-        // `.unknownSigningKey(kid:available:)` — the file names a key this set does not
-        // hold: it was signed by a key your build does not know. Do not treat that as
-        // proof of tampering, and do not fetch keys to "fix" it: ship a build that
-        // carries the new key. The key set is a trust anchor and must only grow in a release.
-        print(error.localizedDescription)
-    } catch TamgaCheckoutError.signatureVerificationFailed {
-        // The key it names IS in the set, and the signature still fails.
-        // This one really is forged or corrupted.
+    } catch TamgaSigningKeyError.signatureVerificationFailed(let tried) {
+        // No key in the set verifies it (`tried` lists the set's own kids). The file is
+        // forged, corrupted, or signed by a key your build does not carry. Do not fetch
+        // keys to "fix" it: ship a build that carries the new key. The key set is a trust
+        // anchor and must only grow in a release.
+        print("not signed by any of \(tried)")
+    } catch TamgaSigningKeyError.noUsableSigningKey {
+        // The set holds no ML-DSA-87 key at all.
     }
 }
 ```
 
-A `kid` is the first **eight bytes** of `SHA-256` over the public key **string** — the base64 text
-the API publishes, not the decoded bytes — hex-encoded, so sixteen characters.
-`TamgaSigningKey.keyId(forPublicKey:)` computes it, and
-`TamgaSigningKey.ed25519(publicKey:)` builds a whole key record from a public key alone.
+A `kid` is the first **eight bytes** of `SHA-384` over the public key's **SPKI DER** — the
+decoded bytes, all 2614 of them, not the base64 text and not the bare 2592-byte key — hex-encoded
+in lower case, so sixteen characters. `TamgaSigningKey.keyId(forPublicKey:)` computes it (and
+returns `nil` for anything that is not an ML-DSA-87 SPKI), and
+`TamgaSigningKey.mlDsa87(publicKey:)` builds a whole key record from a public key alone.
 
 **The key set must be compiled into your build.** An application installed on a customer's
 machine or site verifies only against keys shipped inside it, and must never merge keys fetched at
@@ -478,28 +486,31 @@ rotates, and keep retired keys in the set.
 
 `TamgaClient.listSigningKeys()` exists for **vendor backends** (your own server, with an admin
 token, that you control) and tooling. It needs the `account.read` permission, which a license-key
-credential does not hold, so an embedded client gets `403` anyway. An empty result marks an account
-that has never rotated: pin the account's published key.
+credential does not hold, so an embedded client gets `403` anyway. The set always holds the
+account's current key (`algorithm: "ml_dsa_87"`). The client recomputes each `kid` from the served
+public key and drops an entry whose served `id` differs, or that is not an ML-DSA-87 SPKI (such as
+a retired key of an earlier algorithm), so what comes back is only keys that can verify.
 
-**Machine files: Ed25519 only.** The server computes a machine file's `kid` from the account's
-Ed25519 key whatever scheme actually signed the file, so for an RSA- or ECDSA-signed machine file
-the claim names a key that had no part in the signature. Those throw
-`TamgaSigningKeyError.keyIdNotApplicable`; verify them with the scheme-and-key form above. Nothing
-is lost — rotation only ever rotates the Ed25519 key. License files are always Ed25519-signed and
-are unaffected.
+Files and proofs verify under retired keys too, since they outlive a rotation. A signed validation
+reply does not: it is live, so it is only checked against the key it names, and only if that key
+is live (`isLive`: `status` exactly `"active"` and no `retired` date). A fetched key with no status
+is not live. A pinned key built with `mlDsa87(publicKey:)` is live unless you give it another
+status.
 
 ### Offline proofs
 
-**Use v2.** `generateOfflineProof` returns `proofV2` (`meta.proof_v2`) next to `proof`. A v2 proof
-is an Ed25519 signature over a payload bound to the account, the machine, the licence and product,
-the moment it was issued, and a dataset you choose — put a fresh nonce of your own in it. Verify it
-with `MachineProof.verifyV2`; `maxAge` has no default, so "unlimited" is a decision you write down:
+`generateOfflineProof` returns `proof` (`meta.proof`): `v3.<payload>.<signature>`, both segments
+base64url without padding. The signature is ML-DSA-87 (context `tamga/offline-proof/v3`) over the
+ASCII bytes of the payload segment, and the payload binds the account, the machine, the licence and
+product, the moment it was issued, and a dataset you choose — put a fresh nonce of your own in it.
+Verify it with `MachineProof.verifyV3`; `maxAge` has no default, so "unlimited" is a decision you
+write down:
 
 ```swift
-let verified = try MachineProof.verifyV2(
+let verified = try MachineProof.verifyV3(
     proof,
     signingKeys: embeddedKeys,            // compiled into your build
-    expected: ProofV2Expectation(
+    expected: ProofV3Expectation(
         accountId: accountId, machineId: machineId, fingerprint: fingerprint,
         productId: myProductId, dataset: .object(["nonce": .string(nonce)])),
     maxAge: .seconds(300),
@@ -507,38 +518,11 @@ let verified = try MachineProof.verifyV2(
 )
 ```
 
-The signature is checked before anything is decoded; then the bindings, `license.suspended`
-(`.licenseSuspended`), an `iat` more than 60 seconds ahead (`.proofNotYetValid`), and the age
-(`.proofTooOld`). Generating a proof is gated on the caller's role, so a licence-key credential gets
-`403`: proofs are produced by your backend and verified wherever you need them.
-
-**The v1x0 proof is deprecated.** `meta.proof` is `v1x0.<base64 signature>` over a canonical JSON
-payload built from the account, machine and your own dataset. It carries no time and no licence or
-product binding, so a captured proof verifies for as long as the machine does:
-
-```swift
-import Foundation
-import Tamga
-
-func verifyProof(
-    _ proof: String,
-    publicKeyDER: Data,
-    accountId: String,
-    machineId: String,
-    fingerprint: String
-) throws -> Bool {
-    try MachineProof.parse(proof).verify(
-        publicKeyDER: publicKeyDER,
-        accountId: accountId,
-        machineId: machineId,
-        fingerprint: fingerprint,
-        dataset: .object(["seats": .int(3)])
-    )
-}
-```
-
-The `dataset` you pass must be byte-identical in content to the one the proof was generated for;
-an altered dataset fails verification.
+The signature is checked before anything is decoded; then `v == 3`, the bindings,
+`license.suspended` (`.licenseSuspended`), an `iat` more than 60 seconds ahead
+(`.proofNotYetValid`), and the age (`.proofTooOld`). Generating a proof is gated on the caller's
+role, so a licence-key credential gets `403`: proofs are produced by your backend and verified
+wherever you need them. The `v1x0.` and `v2.` proofs of earlier servers are refused.
 
 ## Secure integration checklist
 
@@ -560,7 +544,7 @@ issued for.
 4. **`ResponseSigning` with `require: true`**, so a validation reply cannot be forged or replayed.
 5. **Entitlements only from the signed `entitlements` / `metadata`**, never from `included`, which is
    unsigned. A file from a server that predates the field throws `.entitlementsUnavailable`.
-6. **Offline proofs v2** with a verifier nonce in `dataset` and a `maxAge`.
+6. **Offline proofs v3** with a verifier nonce in `dataset` and a `maxAge`.
 
 ```swift
 import Foundation
@@ -568,8 +552,9 @@ import Tamga
 
 // 1. Keys compiled into your build, never fetched at runtime. Keep retired keys
 //    in the list and ship a new key in a release *before* the account rotates.
+//    `publicKey` is the account's `mlDsa87PublicKey`: base64 of the 2614-byte SPKI.
 let embeddedKeys = [
-    TamgaSigningKey.ed25519(publicKey: "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=")
+    TamgaSigningKey.mlDsa87(publicKey: "MIIKMjALBglghkgBZQMEAxMDggohAB6tz1Jz1EEh...")
 ]
 
 // The product this app is. One account signs every product with one key set,
@@ -620,14 +605,14 @@ func activate(_ client: TamgaClient, licenseId: String, fingerprint: String) asy
     }
 }
 
-// 6. Offline proof v2: put a fresh nonce of your own in the dataset, and bound the age.
+// 6. Offline proof v3: put a fresh nonce of your own in the dataset, and bound the age.
 func verifyProof(
-    _ proof: String, expectedNonce: String, machine: ProofV2Expectation, trustedNow: Int64
-) throws -> VerifiedProofV2 {
+    _ proof: String, expectedNonce: String, machine: ProofV3Expectation, trustedNow: Int64
+) throws -> VerifiedProofV3 {
     var expected = machine
     expected.productId = myProductId
     expected.dataset = .object(["nonce": .string(expectedNonce)])
-    return try MachineProof.verifyV2(
+    return try MachineProof.verifyV3(
         proof, signingKeys: embeddedKeys, expected: expected,
         maxAge: .seconds(300), now: trustedNow)
 }
@@ -638,6 +623,35 @@ An application on a customer's machine or site must verify only against keys com
 must never merge fetched keys into that set. Rotate by shipping the new key in a release *before* the
 account rotates, keeping retired keys in the set.
 
+## Signatures (ML-DSA-87)
+
+Licence files, machine files, offline proofs and signed validation replies are all
+**ML-DSA-87** (FIPS 204, pure, hedged; `Sources/Tamga/Crypto/MlDsa87.swift`). Ed25519, ECDSA and RSA
+are not implemented and there is no fallback. Each kind is signed under its own FIPS 204 context
+string, which the ML-DSA library frames itself (`0x00 ‖ len ‖ ctx ‖ message`); this SDK never
+prepends it to the message:
+
+| kind | context |
+|---|---|
+| licence file | `tamga/license-file/v1` |
+| machine file | `tamga/machine-file/v1` |
+| offline proof | `tamga/offline-proof/v3` |
+| validation reply | `tamga/validation-response/v1` |
+
+**The API you call picks the context, never the file.** `LicenseFile` always verifies with the
+licence-file context and `MachineFile` with the machine-file one, and each requires its own `BEGIN`
+label at `parse`. The label is outside the signed bytes, so a genuine machine file relabelled as a
+licence file fails the licence-file verifier, and the reverse. The context does not cover the
+unsigned `alg`, which is pinned to `base64+ml-dsa-87` or `aes-256-gcm+ml-dsa-87`.
+
+A public key is the account's `mlDsa87PublicKey`: standard base64 of a 2614-byte SPKI DER whose
+first 22 bytes are `30820a32300b060960864801650304031303820a2100`; anything else is refused before
+it reaches the library (`MlDsa87.rawPublicKey(fromSPKI:)`). A signature is exactly 4627 bytes. A
+key's `kid` is the first 8 bytes of SHA-384 over the SPKI DER, in lower-case hex. On Apple platforms
+the primitive is CryptoKit's `MLDSA87`, which is why the minimum is macOS 26 / iOS 26; on Linux it
+is swift-crypto's BoringSSL-backed `MLDSA87`, with the same context-taking API. Coming from 1.7?
+See [Upgrading from 1.7](#upgrading-from-17).
+
 ## Security notes
 
 Every claim here names the code that implements it.
@@ -647,19 +661,16 @@ Every claim here names the code that implements it.
   (`Sources/Tamga/Crypto/Hkdf.swift::deriveLicenseFileKey`); machine files use
   `salt = "tamga:machine-file-key-v1"`, `ikm = <license key>`, `info = <fingerprint>`
   (`Sources/Tamga/Crypto/Hkdf.swift::deriveMachineFileKey`). The two are never interchangeable.
-  The pre-v2 license-file transform — the license key's raw bytes zero-padded to 32 — was removed
-  outright rather than deprecated, so no caller can opt back into it.
 - **`exp` is enforced with a 60-second clock-skew tolerance**
   (`Sources/Tamga/Checkout/LicenseFile.swift::verifyWithClaims`). The tolerance is small on
   purpose: the local clock belongs to the attacker.
 - **The license-file signature covers the base64 *string* bytes of `enc`, not the decoded
   payload** (`Sources/Tamga/Checkout/LicenseFile.swift::verify`).
-- **Machine-file verifier dispatch uses the caller-supplied scheme, never the file's own `alg`**
-  (`Sources/Tamga/Checkout/MachineFile.swift::verify`) — two distinct RSA schemes share one `alg`
-  suffix on the wire, so trusting it would be an algorithm-confusion hole. `alg` is parsed and
-  cross-checked against that scheme, never substring-matched
-  (`Sources/Tamga/Checkout/MachineFileAlgorithm.swift`): it sits outside the signature, so on an
-  otherwise valid file every byte of it is attacker-chosen.
+- **`alg` is matched exactly, never substring-matched**
+  (`Sources/Tamga/Checkout/OfflineFileAlgorithm.swift`): it sits outside the signature, so on an
+  otherwise valid file every byte of it is attacker-chosen. It only selects plain versus encrypted;
+  the signature scheme is fixed by the SDK, and a machine file's `scheme` argument must be
+  `.mlDsa87Sign` or `.none` (`Sources/Tamga/Checkout/MachineFile.swift::validatedAlgorithm`).
 - **Both file types' `exp` claims share one tolerance constant**
   (`Sources/Tamga/Checkout/LicenseFile.swift::clockSkewToleranceSeconds`), so they cannot drift
   into different grace periods.
@@ -667,37 +678,48 @@ Every claim here names the code that implements it.
   (`Tests/TamgaTests/Fixtures/MachineFiles/`, driven by `manifest.json`) — not against
   certificates this repo encoded, which is how a shared misreading of the wire format stayed
   invisible to CI across the whole SDK fleet.
-- **ECDSA keys are pinned to P-256 in both accepted encodings**
-  (`Sources/Tamga/Crypto/Ecdsa.swift::importPublicKey`). A key on another curve is refused because
-  its coordinates are not on P-256, whichever encoding it arrives in. An SPKI is additionally
-  checked against the P-256 curve OID (via `Sources/Tamga/Crypto/DER.swift::ecNamedCurveOID`),
-  because CryptoKit's SPKI parser does not validate the declared curve — that catches a key whose
-  label contradicts its coordinates. See [SECURITY.md](SECURITY.md) for which of the two does what.
 - **Everything fails closed**: AEAD tag mismatch throws instead of returning plaintext
   (`Sources/Tamga/Crypto/AesGcm.swift::open`), and a malformed PEM envelope throws the documented
   format error instead of trapping (`Sources/Tamga/Checkout/PemEnvelope.swift::strip`).
-- **v1x0 offline proofs are RSA-2048 PKCS#1 v1.5 / SHA-256** over recursively key-sorted canonical
-  JSON (`Sources/Tamga/Proof.swift::verify`, `Sources/Tamga/CanonicalJson.swift::serialize`),
-  independent of the license's scheme, and are deprecated: no time, no licence binding. **v2 proofs
-  are Ed25519** over the ASCII bytes of the payload segment, verified before the payload is decoded
-  (`Sources/Tamga/ProofV2.swift::verifyV2`).
+- **Offline proofs are v3**: ML-DSA-87 over the ASCII bytes of the payload segment, verified before
+  the payload is decoded (`Sources/Tamga/ProofV3.swift::verifyV3`).
+- **Nothing unverified is read to label a failure.** When no key in the set verifies a file or
+  proof, the error is `TamgaSigningKeyError.signatureVerificationFailed(available:)` with the set's
+  own kids; the payload is not decoded or decrypted to find out which key it names
+  (`Sources/Tamga/Checkout/SigningKeySelection.swift::resolve`).
+- **Signed JSON is parsed strictly** (`Sources/Tamga/StrictJSON.swift`): certificates, payloads,
+  proof payloads and signed reply bodies with a duplicated member name, `NaN`/`Infinity`, or a
+  number outside the double range are refused with this SDK's own error, so two parsers can never
+  read two different values out of one signed document. A number that fits a double but not the
+  field (an `iat` beyond `Int64`) is the same `.offlineFileFormat`, never a trap.
+- **Clocks and ages fail closed.** A `now` outside 0 … 253402300799 (year 9999) or a negative proof
+  `maxAge` is `TamgaCheckoutError.invalidArgument`; only `ProofMaxAge.unlimited` turns the proof age
+  check off (`Sources/Tamga/Checkout/VerifyOptions.swift::OfflineChecks.validateClock`).
 - **Plain files are bound by comparison.** A plain `.lic` is compared with the supplied licence key
   and a plain `.machine` with the fingerprint, in constant time
   (`Sources/Tamga/Checkout/VerifyOptions.swift::ConstantTime`); the licence's `suspended` and
   `expiry` are enforced by default (`LicenseVerifyOptions.enforceLicenseState`), and an `iat` more
   than 60 seconds ahead of the clock is refused as a clock-rollback signal.
-- **Validation replies can be signed** (`Sources/Tamga/ResponseSigning.swift`): Ed25519 over the
-  status, a recomputed `Content-Digest`, the request method and path, **the digest of the exact
-  request body bytes this SDK sent**, and the signature parameters. The body binding stops a relay
+- **Validation replies can be signed** (`Sources/Tamga/ResponseSigning.swift`). The request carries
+  `Tamga-Accept-Signature: algorithm="ml-dsa-87"; nonce="…"`, and a signed `2xx` body is exactly
+  `{"meta":{"signed":{"body","content_digest","signature_input","signature"}}}`
+  (`Sources/Tamga/SignedEnvelope.swift`): parsed strictly, so an extra or duplicated member (also
+  after escape decoding) or a non-string leaf is `RESPONSE_SIGNATURE_INVALID`, never a fallback to
+  the unsigned body. There are no signature headers: a 4627-byte signature overflows a reverse
+  proxy's header buffer, so it travels in the body, and a content-coded reply verifies after the
+  transport decodes it. The client decodes the verified inner `body`. The signature is ML-DSA-87
+  (context `tamga/validation-response/v1`), checked only with the live key (status exactly
+  `"active"`, no `retired` date) whose computed `kid` equals the reply's `keyid`, over the status, the `sha-512` digest of the inner body, the request method and
+  path, **the digest of the exact request body bytes this SDK sent**, and the signature parameters. The body binding stops a relay
   stripping `scope.fingerprint` or `scope.entitlements` from your request and forwarding the signed
   `VALID` of the unscoped call. A request with a body must get the 5-component reply and a request
   without one (`quickValidate`) the 4-component reply; the other form, including a downgrade, is
   `RESPONSE_SIGNATURE_INVALID`. The request digest is recomputed locally, never read from the reply,
-  and the nonce is echoed back. `created` must be within 60 seconds of the signed `ts` (`meta.ts`, or
+  and the nonce is echoed back. The verified inner body must be strict JSON. `created` must be within 60 seconds of the signed `ts` (`meta.ts`, or
   the top-level `ts` of the flat quick-validate reply); the local clock is not used. Verified
-  against all 11 cases of the shared vectors in `Tests/TamgaTests/Fixtures/Vectors/`. The `require`
-  setting covers 2xx replies only: an error reply is the usual typed error, but if it does carry
-  signature headers they are still checked.
+  against all 11 cases of the shared vectors in `Tests/TamgaTests/Fixtures/Vectors/`, plus the
+  wrong-context case. The `require` setting decides only what an unsigned `2xx` reply does; an
+  error reply is never signed and is the usual typed error.
 - **Offline check order** (`LicenseFile.verifiedPayload`): signature, encryption requirement,
   decrypt, shape, key compare, **product and policy**, `exp`/`iat`, licence state, entitlements.
   Product and policy come first so that an expired or suspended file of another product reports
@@ -927,15 +949,52 @@ deliberate boundaries, not oversights.
 - **`TamgaObjC` exports no public interface yet.** The target builds and can be linked on Apple
   platforms, but the Objective-C wrapper over the Swift API is not written. It is excluded from
   Linux builds, where Objective-C interop does not exist.
-- **Pre-v2 machine files are rejected, as pre-v2 license files already were.** A `.machine`
-  whose `alg` lacks `+v2`, or whose payload carries no `meta` claims, no longer verifies. Both
-  are genuine breaks for anyone holding an old file — re-issue it. The old behaviour accepted a
-  v1 file and never enforced its expiry.
+- **Files, proofs and replies signed before the ML-DSA-87 switch no longer verify.** See
+  [Upgrading from 1.7](#upgrading-from-17).
+
+## Upgrading from 1.7
+
+The server now signs everything with ML-DSA-87 (it replaced an unreleased ECDSA P-384 draft and
+the Ed25519 and RSA schemes before it, because every elliptic curve falls to a quantum computer).
+This release follows it with no compatibility mode:
+
+- **Minimum platform is macOS 26 / iOS 26** (Linux unchanged); tvOS, watchOS and visionOS are no
+  longer declared. ML-DSA is not available to an earlier Apple OS; see [Install](#install).
+- **Embed the new key.** Replace the Ed25519 key in your build with the account's
+  `mlDsa87PublicKey` (base64 SPKI DER), via `TamgaSigningKey.mlDsa87(publicKey:)`.
+  `TamgaSigningKey.ed25519(publicKey:)` and `ed25519Algorithm` are gone; `keyId(forPublicKey:)`
+  and `computedKeyId` are now SHA-384 over the SPKI DER and optional.
+- **Check out again** every cached `.lic` and `.machine` file: the `…+ed25519+v2` / `…+ecdsa-…` /
+  `…+rsa-…` `alg` values are refused.
+- **Offline proofs:** `MachineProof.verifyV2`, `ProofV2Expectation`, `VerifiedProofV2`,
+  `OfflineProofResult.proofV2` and the `v1x0` `MachineProof` parser are replaced by
+  `MachineProof.verifyV3`, `ProofV3Expectation` and `VerifiedProofV3`; `OfflineProofResult.proof`
+  carries the `v3.` proof.
+- **`LicenseScheme`** is `.none`, `.mlDsa87Sign` or `.unknown(String)`; the Ed25519, ECDSA and RSA
+  cases are removed and such a licence throws `.schemeNotSupported`.
+  `TamgaSigningKeyError.keyIdNotApplicable` is removed: every machine file names its signing key.
+- **Signed replies** use the body envelope described in [Security notes](#security-notes); the
+  request no longer forces `Accept-Encoding: identity`. They verify only under a live key
+  (`TamgaSigningKey.isLive`: `status` exactly `"active"` and no `retired` date); any other key in
+  the set is skipped for replies (files and proofs still accept it).
+- **Key-set verification** throws `TamgaSigningKeyError.signatureVerificationFailed(available:)`
+  (the set's kids) when no key verifies; `.unknownSigningKey(kid:available:)` is removed, because
+  the `kid` a file names is no longer read before its signature passes.
+  `TamgaClient.listSigningKeys()` drops entries whose served `id` is not the kid of their key.
+- **Strict inputs:** certificates, payloads, proofs and signed reply bodies must be strict JSON (no
+  duplicate member names, no `NaN`/`Infinity`, no number outside the double range), or verification
+  throws `.offlineFileFormat`. A clock outside 0 … 253402300799 or a negative proof `maxAge` throws
+  the new `TamgaCheckoutError.invalidArgument`; only `.unlimited` turns the proof age check off.
+- **Empty credentials bind nothing, so they are refused.** A plain licence file verified with an
+  empty licence key throws `.licenseKeyMismatch`, and a plain machine file with an empty
+  fingerprint throws `.fingerprintMismatch`, on every entry point. Key status is an allowlist:
+  a key is live only with `status == "active"` and no `retired` date, so a fetched key with a
+  missing, unknown or differently cased status is not live (`isRetired` is `!isLive`).
 
 ## Documentation
 
 - [tamga.sh](https://tamga.sh) — product documentation and the SDK protocol reference.
-- [`SECURITY.md`](SECURITY.md) — the verification contract, format v2, and vulnerability reporting.
+- [`SECURITY.md`](SECURITY.md) — the verification contract, ML-DSA-87, and vulnerability reporting.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — build, test and release workflow.
 - [`CLAUDE.md`](CLAUDE.md) — architecture, dev commands, and gotchas for contributors.
 

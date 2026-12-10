@@ -18,7 +18,11 @@ jobs:
   # macOS target: lint, build, test, and gate on 80% line coverage.
   macos:
     name: macOS (swiftlint + swift test + coverage gate)
-    runs-on: macos-15
+    # macOS 26, not 15: the package's deployment target is macOS 26 (CryptoKit's
+    # MLDSA87 exists only from there), so the test bundle cannot launch on an
+    # older host. The iOS job below runs its tests in an iOS 26 simulator and
+    # can stay on macos-15.
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7

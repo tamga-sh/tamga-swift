@@ -4,21 +4,21 @@
 
 `tamga-swift` implements Tamga's offline verification cryptography natively in Swift, on
 [apple/swift-crypto](https://github.com/apple/swift-crypto) — one code path across macOS, iOS and
-Linux, and no C FFI. On Apple platforms `Crypto` forwards to CryptoKit, so this is a portable
-spelling of the same primitives rather than a different backend there; `CryptoExtras` supplies RSA,
-which neither exposes. The Security framework is no longer used at all — it was Apple-only and made
-the package impossible to compile on Linux. swift-crypto is pinned to `5.2.0+` (which needs a Swift 6.2 toolchain), and that floor is a
-security fix, not housekeeping: the 3.x line corrupts the heap on
-`_RSA.Signing.PublicKey(derRepresentation:)`'s malformed-DER error path, which is reachable from
-production with attacker-supplied key bytes, and every 4.x release is affected by advisories fixed
-only on 5.x (GHSA-rch3-xxjq-365j and GHSA-c24m-vphm-p22w, in X25519 and Scrypt, neither of which
-this SDK uses). See `CLAUDE.md`'s "Crypto Architecture" section for the
-full rationale and primitive-by-primitive mapping. The highest-risk code lives in:
+Linux, and no C FFI. On Apple platforms `Crypto` forwards to CryptoKit; on Linux it is backed by
+swift-crypto's bundled BoringSSL. The only signature scheme is **ML-DSA-87** (FIPS 204, pure,
+hedged), through the `MLDSA87` type both provide with the same context-taking API. CryptoKit has
+it only from macOS 26 / iOS 26, which is why those are the minimum platforms: there is no ML-DSA
+path for an earlier Apple OS, and the SDK will not fall back to another algorithm. swift-crypto is
+pinned to `5.2.0+` (which needs a Swift 6.2 toolchain): every 4.x release is affected by advisories
+fixed only on 5.x (GHSA-rch3-xxjq-365j and GHSA-c24m-vphm-p22w, in X25519 and Scrypt, neither of
+which this SDK uses). See `CLAUDE.md`'s "Crypto Architecture" section for the full rationale. The
+highest-risk code lives in:
 
-- [`Sources/Tamga/Crypto/`](Sources/Tamga/Crypto/) — Ed25519, AES-256-GCM, HKDF-SHA256, ECDSA-P256, and RSA (PKCS#1v1.5/PSS) verification primitives.
+- [`Sources/Tamga/Crypto/`](Sources/Tamga/Crypto/) — ML-DSA-87 verification (`MlDsa87.swift`), AES-256-GCM and HKDF-SHA256.
 - [`Sources/Tamga/Checkout/`](Sources/Tamga/Checkout/) — `.lic`/`.machine` file parse/verify/decrypt.
-- [`Sources/Tamga/Proof.swift`](Sources/Tamga/Proof.swift) — offline proof verification.
-- [`Sources/Tamga/CanonicalJson.swift`](Sources/Tamga/CanonicalJson.swift) — the canonical JSON serializer the offline-proof signature covers.
+- [`Sources/Tamga/ProofV3.swift`](Sources/Tamga/ProofV3.swift) — offline proof verification.
+- [`Sources/Tamga/ResponseSigning.swift`](Sources/Tamga/ResponseSigning.swift) and
+  [`Sources/Tamga/SignedEnvelope.swift`](Sources/Tamga/SignedEnvelope.swift) — signed validation replies.
 
 The HTTP surface is **in** scope, and this section used to say the opposite. `TamgaClient`,
 `Transport` and the JSON:API error model were empty placeholders when this policy was written;
@@ -40,18 +40,23 @@ please do not report them against this repository:
 Both are filed upstream. `getLicense(_:)`, `updateMachine(_:options:)` and `deleteMachine(_:)`
 say so in their own doc comments; nothing in this SDK describes that surface as scoped.
 
-## Offline license file format v2 (compatibility warning)
+## ML-DSA-87 signatures (compatibility warning)
 
-As of 1.1.0 a `.lic` file must be format v2: its `alg` is exactly `base64+ed25519+v2` or
-`aes-256-gcm+ed25519+v2`, and its payload carries signed `meta` claims (`iat`, `exp`, `jti`,
-`kid`). **v1 files are rejected outright — there is no fallback path.** If you hold `.lic` files
-issued before v2, re-issue them; this SDK will refuse them
-(`Sources/Tamga/Checkout/LicenseFile.swift::verify(publicKey:)` rejects a v1 `alg`, and
-`verifyWithClaims(publicKey:licenseKey:now:)` rejects a payload with no `meta` claims).
+As of 1.8.0 this SDK verifies ML-DSA-87 only, matching the server, which replaced its earlier
+schemes because every elliptic curve falls to a quantum computer (NIST IR 8547 deprecates ECDSA
+after 2030). **There is no fallback and no legacy mode.** Files, proofs and replies signed by an
+older server are refused:
 
-That break is the point of v2. In v1 the requested `ttl`/`expiry` lived only in the JSON:API
-envelope around the certificate, never inside the signed bytes — so a 24-hour trial file was
-cryptographically valid forever, because whoever holds the file can simply drop the envelope.
+- a `.lic` or `.machine` file whose `alg` is not exactly `base64+ml-dsa-87` or
+  `aes-256-gcm+ml-dsa-87` (`Sources/Tamga/Checkout/OfflineFileAlgorithm.swift`);
+- a licence `scheme` other than `ML_DSA_87_SIGN` or unset (`.schemeNotSupported`);
+- an offline proof that is not `v3.` (`Sources/Tamga/ProofV3.swift::verifyV3`);
+- a signed reply that is not the ML-DSA-87 body envelope (`Sources/Tamga/ResponseSigning.swift`).
+
+Re-embed the account's `mlDsa87PublicKey` (base64 of the 2614-byte SPKI DER) and check out again
+any file you cached. Each file still carries signed `meta` claims (`iat`, `exp`, `jti`, `kid`) and
+a payload without them is refused: an expiry that lived only in the JSON:API envelope would leave a
+24-hour trial file cryptographically valid forever.
 
 ## Supported Versions
 
@@ -119,47 +124,58 @@ Each claim below names the code that implements it.
   `enc` is not base64 at all but `"<nonce_b64>.<cipher_b64>"`, and the signature still covers that
   whole string: verify first, then split, then decode each half, then decrypt. Nothing inside `enc`
   is parsed before the signature has passed.
-- **Machine-file signature dispatch keys off the caller-supplied `LicenseScheme`, never the
-  file's own `alg` string** (`Sources/Tamga/Checkout/MachineFile.swift::verify(scheme:publicKey:)`).
-  `RSA_2048_PKCS1_SIGN` and `RSA_2048_JWT_RS256` both serialize to the same `"rsa-sha256"` suffix,
-  so trusting the self-declared string would be an algorithm-confusion hole. `RSA_2048_JWT_RS256`
-  throws rather than verifying anything.
-- **ECDSA public keys are pinned to P-256 on both accepted encodings**
-  (`Sources/Tamga/Crypto/Ecdsa.swift::importPublicKey`). Two encodings are accepted because the
-  server publishes the bare point: an X.509 `SubjectPublicKeyInfo`, and the 65-byte uncompressed
-  X9.63 point (`0x04 ‖ X ‖ Y`). They are pinned by different mechanisms, and neither is a fallback
-  for the other:
-  - **Point validity, on both paths.** A key on a genuinely different curve is rejected because its
-    coordinates do not satisfy P-256's curve equation — BoringSSL's `EC_KEY_check_key`, reached from
-    both initializers. Verified against a real secp256k1 key in BOTH encodings — its SPKI, and its
-    generator as a bare 65-byte point — and against a P-256 point with one coordinate bit flipped;
-    `EcdsaTests.swift` carries all three as regression tests. This,
-    not the OID check below, is what makes a foreign-curve signature unverifiable here — helped by
-    `Ecdsa.verify` being hardcoded to build a `P256.Signing.PublicKey`, so the curve the math runs
-    on is fixed at compile time and cannot be chosen by the key.
-  - **The curve OID, on the SPKI path.** CryptoKit's own SPKI parser does not validate the declared
-    curve, so an SPKI is additionally checked against P-256 explicitly
-    (`Sources/Tamga/Crypto/DER.swift::ecNamedCurveOID`). To be precise about what this catches: a
-    *mislabelled* key — a real P-256 point wearing another curve's OID — which is a valid P-256 key
-    that would verify correctly, and is refused because a key whose metadata contradicts itself
-    should not be trusted. It is defence in depth against this type ever growing a dynamic
-    multi-curve dispatch (the shape in which this bug class is genuinely live in the fleet's
-    generic-`ECDsa` verifiers), not the boundary holding back a forgery today.
-  - **Length dispatch cannot be steered** to route an SPKI into the bare-point branch: the shortest
-    P-256 SPKI is ~91 bytes, so no 65-byte input can be one.
-- **ECDSA verifies over `SHA-256(enc)`, and parses the signature as ASN.1 DER**
-  (`Sources/Tamga/Crypto/Ecdsa.swift::verify`). The server signs with
-  `ECDSA_P256_SHA256_ASN1_SIGNING`, so a 64-byte P1363 `(r, s)` blob is not the wire format and is
-  not accepted. The `DataProtocol` overload of `isValidSignature` applies SHA-256 itself; a
-  pre-hashed value is never handed to it, which would otherwise verify the wrong bytes silently.
+- **Every signature is ML-DSA-87 under a context string fixed by the API that was called**
+  (`Sources/Tamga/Crypto/MlDsa87.swift`): `tamga/license-file/v1` in `LicenseFile`,
+  `tamga/machine-file/v1` in `MachineFile`, `tamga/offline-proof/v3` in `MachineProof.verifyV3`,
+  `tamga/validation-response/v1` in the reply verifier. The context is handed to `MLDSA87`, which
+  frames it as FIPS 204 requires (`0x00 ‖ len ‖ ctx ‖ M`); it is never prepended to the message.
+  It is **never taken from the file**: `parse` requires the file's own `BEGIN` label, and the
+  verifier then uses its own kind's context, so a genuine machine file relabelled `LICENSE FILE`
+  fails the licence-file verifier (and the reverse) — the label is outside the signed bytes. The
+  shared `wrong_context` vectors (right key, right bytes, wrong or empty context) are all refused
+  in `MlDsaConformanceTests`, `ProofV3Tests` and `ResponseSigningTests`.
+- **Keys and signatures are length- and prefix-checked before use**: a public key is exactly the
+  2614-byte SPKI beginning `30820a32300b060960864801650304031303820a2100`, a signature exactly 4627
+  bytes. A key set's `kid` is the first 8 bytes of SHA-384 over the SPKI DER; a key with another
+  `algorithm` is never tried, even if its bytes are an ML-DSA key. `listSigningKeys()` recomputes
+  each `kid` and drops an entry whose served `id` differs
+  (`Sources/Tamga/TamgaClient+SigningKeys.swift`).
+- **A failed signature reveals nothing unverified.** With a key set, every usable key is tried and
+  the `kid` a file or proof claims is never read; when none verifies, the error is
+  `TamgaSigningKeyError.signatureVerificationFailed(available:)` naming the set's own kids, and the
+  payload is never decoded or decrypted to label the failure
+  (`Sources/Tamga/Checkout/SigningKeySelection.swift`, `Sources/Tamga/ProofV3.swift`). Files and
+  proofs accept retired keys, since they outlive a rotation; a live validation reply does not.
+- **Signed JSON is strict** (`Sources/Tamga/StrictJSON.swift`): certificates, payloads, proof
+  payloads and signed reply bodies are refused on a duplicated member name (after escape decoding),
+  `NaN`/`Infinity`, a number outside the double range, or trailing data, so the SDK and any other
+  parser cannot read two different values from one signed document. Foundation's
+  `JSONSerialization` is not used for this: on Linux it keeps the last duplicate silently. A number
+  that does not fit its field is `.offlineFileFormat`, never a trap.
+- **Clocks and ages fail closed**: a `now` outside 0 … 253402300799 or a negative proof `maxAge`
+  is `TamgaCheckoutError.invalidArgument`, and only `ProofMaxAge.unlimited` turns the proof age
+  check off (`Sources/Tamga/Checkout/VerifyOptions.swift::OfflineChecks.validateClock`).
+- **Machine files refuse a licence scheme other than `ML_DSA_87_SIGN`/unset** before any signature
+  check (`Sources/Tamga/Checkout/MachineFile.swift::validatedAlgorithm`).
 - **Decryption fails closed.** AES-GCM tag mismatch throws rather than returning plaintext
   (`Sources/Tamga/Crypto/AesGcm.swift::open`), and a truncated or overlapping PEM envelope throws
   the documented format error rather than trapping
   (`Sources/Tamga/Checkout/PemEnvelope.swift::strip`).
-- **Offline proofs are always RSA-2048 PKCS#1 v1.5 / SHA-256 over a recursively key-sorted
-  canonical JSON payload** (`Sources/Tamga/Proof.swift::verify`,
-  `Sources/Tamga/Proof.swift::buildSignedPayload`, `Sources/Tamga/CanonicalJson.swift::serialize`,
-  `Sources/Tamga/Crypto/Rsa.swift::verifyPkcs1`) — never dispatched by the license's scheme.
+- **Offline proofs are v3**: `v3.<b64url payload>.<b64url signature>`, the signature over the ASCII
+  bytes of the payload segment and verified before the payload is decoded; then `v == 3`, the
+  account/machine/fingerprint/licence/product bindings, `suspended`, an `iat` more than 60 seconds
+  ahead, the caller's `maxAge`, and the dataset (`Sources/Tamga/ProofV3.swift::verifyV3`).
+- **Signed validation replies are a strict body envelope**
+  (`Sources/Tamga/SignedEnvelope.swift`, `Sources/Tamga/ResponseSigning.swift`): exactly
+  `{"meta":{"signed":{"body","content_digest","signature_input","signature"}}}`, with an unknown
+  or duplicated member (also after escape decoding) or a non-string leaf refused rather than
+  ignored, and never a fallback to the unsigned body. The checks run in the contract's order: form
+  (chosen by whether this SDK sent a body, full-match patterns with ASCII `[0-9]`), nonce,
+  `sha-512` content digest of the decoded inner body, signature base rebuilt from this SDK's own
+  request, a 4627-byte signature verified only with the live key (status exactly `"active"` and no
+  `retired` date; missing or unknown status is not live) whose computed `kid` is the reply's
+  `keyid`, a strict-JSON inner body, and
+  `|created − ts| ≤ 60 s` against the signed `ts`. The client decodes the verified inner body.
 
 ## Known, Deliberate Non-Vulnerabilities
 
@@ -168,17 +184,12 @@ them will be closed without action (though corrections/clarifications are
 welcome):
 
 - The certificate's `alg` field is read but not itself covered by the
-  signature (only `enc` is signed). It never selects the signature verifier —
-  that's always Ed25519 for license files, and always the caller-supplied
-  scheme for machine files, because `RSA_2048_PKCS1_SIGN` and
-  `RSA_2048_JWT_RS256` share the `rsa-sha256` suffix and so the string cannot
-  name a scheme. `alg` chooses only AES-GCM-decrypt vs. plain-decode, and is
-  otherwise a cross-check with a veto: a machine file whose declared signing
-  suffix disagrees with the caller's scheme is refused
-  (`MachineFile.validatedAlgorithm`), as is one whose `alg` is not a
-  well-formed `<encoding>+<signing>+v2` string
-  (`MachineFileAlgorithm.parse`). Because every byte of `alg` is
-  attacker-chosen on a file that otherwise verifies, it is parsed strictly
+  signature (only `enc` is signed), and the FIPS 204 context does not cover
+  it either. It never selects the signature verifier — that is always
+  ML-DSA-87 under the context of the API that was called. `alg` chooses only
+  AES-GCM-decrypt vs. plain-decode, and must be one of the two exact strings
+  (`OfflineFileAlgorithm.parse`). Because every byte of `alg` is
+  attacker-chosen on a file that otherwise verifies, it is matched exactly
   rather than substring-matched, and flipping it fails closed: a rejected
   `alg` never reaches a decoder at all, and a swapped *encoding* prefix is
   refused by the reader it names (a plain payload has no `.` for the
@@ -202,6 +213,6 @@ welcome):
 > license path does, and `machine_file_alg_str` appends a mandatory `+v2`. The verifier did not read
 > either, so a machine file with a one-hour TTL verified forever and a v1 downgrade was accepted —
 > and this document told anyone who reported it that the behaviour was intended. Both are now
-> enforced (`MachineFileAlgorithm`, `MachineFile.verifyWithClaims`). If you reported either issue
+> enforced (`OfflineFileAlgorithm`, `MachineFile.verifyWithClaims`). If you reported either issue
 > against an earlier version and were waved off on the strength of this section, you were right and
 > the document was wrong.

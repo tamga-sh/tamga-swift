@@ -6,32 +6,36 @@ struct LicenseFileCertificate: Decodable {
     /// Base64-encoded license payload -- either AES-256-GCM ciphertext
     /// (encrypted license) or plain JSON (unencrypted), depending on `alg`.
     let enc: String
-    /// Base64-encoded Ed25519 signature, computed over the ASCII/UTF-8 bytes
-    /// of `enc`'s base64 string itself, not the decoded payload bytes.
+    /// Base64-encoded ML-DSA-87 signature (4627 bytes), computed over the
+    /// ASCII/UTF-8 bytes of `enc`'s base64 string itself, not the decoded
+    /// payload bytes.
     let sig: String
-    /// Algorithm identifier -- exactly `"base64+ed25519+v2"` (plain) or
-    /// `"aes-256-gcm+ed25519+v2"` (encrypted).
+    /// Algorithm identifier -- exactly `"base64+ml-dsa-87"` (plain) or
+    /// `"aes-256-gcm+ml-dsa-87"` (encrypted). See `OfflineFileAlgorithm`.
     let alg: String
 }
 
 /// Parses, verifies, and decrypts an offline `.lic` license file:
 /// ```
 /// -----BEGIN LICENSE FILE-----
-/// <base64 of JSON: { "enc": "<base64>", "sig": "<base64 ed25519 sig>", "alg": "..." }>
+/// <base64 of JSON: { "enc": "<base64>", "sig": "<base64 ML-DSA-87 sig>", "alg": "..." }>
 /// -----END LICENSE FILE-----
 /// ```
 ///
-/// The `+v2` suffix is load-bearing: a v1 file carried no expiry inside its
-/// signature, so accepting one would hand back the permanent-file problem v2
-/// exists to close.
+/// `alg` is exactly `"base64+ml-dsa-87"` (plain) or `"aes-256-gcm+ml-dsa-87"`
+/// (encrypted). The signature is ML-DSA-87 (FIPS 204, pure) under the
+/// account's key with the context string `tamga/license-file/v1`.
 ///
-/// `alg` is exactly `"base64+ed25519+v2"` (plain) or `"aes-256-gcm+ed25519+v2"`
-/// (encrypted) -- Ed25519 ONLY for the checkout signature, independent of
-/// the license's own `scheme` (contrast with `MachineFile`, which dispatches
-/// by scheme).
+/// SECURITY -- the context comes from the caller, never from the file. Calling
+/// this type says "I expect a licence file", so verification always uses the
+/// licence-file context. The `BEGIN` label is outside the signed bytes and is
+/// attacker-controlled, so it is never mapped to a context: `parse` requires it
+/// to be exactly `LICENSE FILE` and rejects anything else, and a machine file
+/// whose label was rewritten still fails the signature check under this
+/// context.
 ///
 /// CRITICAL -- the single most consequential correctness trap in this SDK:
-/// the Ed25519 signature covers `enc`'s ASCII/UTF-8 bytes of the BASE64
+/// the signature covers `enc`'s ASCII/UTF-8 bytes of the BASE64
 /// STRING ITSELF, NOT the base64-decoded bytes. Get the byte source wrong
 /// and every `.lic` file either fails verification (safe but broken) or,
 /// worse, a bug that skips verification silently accepts forged files. See
@@ -43,8 +47,8 @@ struct LicenseFileCertificate: Decodable {
 /// fields on the JSON:API checkout response *envelope* are metadata only --
 /// whoever holds the file can drop the envelope, and the server does not
 /// re-check them on later validation. The expiry that matters is the signed
-/// `exp` claim inside the file (`LicenseFileClaims`), which format v2 added
-/// and `verifyWithClaims(publicKey:licenseKey:now:)` enforces; enforcing it
+/// `exp` claim inside the file (`LicenseFileClaims`), which
+/// `verifyWithClaims(publicKey:licenseKey:now:)` enforces; enforcing it
 /// is entirely this SDK's client-side responsibility.
 public struct LicenseFile: Sendable {
     private static let beginMarker = "-----BEGIN LICENSE FILE-----"
@@ -68,6 +72,7 @@ public struct LicenseFile: Sendable {
 
         let certificate: LicenseFileCertificate
         do {
+            try StrictJSON.validate(jsonBytes)
             certificate = try TamgaJSONCoding.decoder.decode(LicenseFileCertificate.self, from: jsonBytes)
         } catch {
             throw TamgaCheckoutError.offlineFileFormat("License file certificate JSON is malformed: \(error)")
@@ -76,13 +81,14 @@ public struct LicenseFile: Sendable {
         return LicenseFile(certificate: certificate)
     }
 
-    /// Verifies the Ed25519 signature against the account's raw 32-byte
-    /// Ed25519 public key. Returns `true`/`false` rather than throwing on a
-    /// verification failure specifically -- callers that need a fail-closed
-    /// exception should use `verifyAndDecrypt(publicKey:licenseKey:)`.
+    /// Verifies the ML-DSA-87 signature against the account's public key: the
+    /// 2614-byte `SubjectPublicKeyInfo` DER (`mlDsa87PublicKey`, or a key-set
+    /// `publicKey`, base64-decoded). Returns `true`/`false` rather than
+    /// throwing on a verification failure specifically -- callers that need a
+    /// fail-closed exception should use `verifyAndDecrypt(publicKey:licenseKey:)`.
     ///
-    /// - Throws: `TamgaCheckoutError.unsupportedAlgorithm` if `alg` does not
-    ///   contain `"ed25519"`.
+    /// - Throws: `TamgaCheckoutError.unsupportedAlgorithm` if `alg` is not one
+    ///   of the two ML-DSA-87 strings.
     public func verify(publicKey: Data) throws -> Bool {
         try validateAlgorithm()
 
@@ -95,29 +101,23 @@ public struct LicenseFile: Sendable {
         // the single most consequential correctness trap in this SDK -- see
         // type-level remarks above.
         let message = Data(certificate.enc.utf8)
-        return Ed25519.verify(publicKey: publicKey, message: message, signature: signature)
+        return MlDsa87.verify(
+            publicKeySPKI: publicKey, message: message, signature: signature, context: .licenseFile)
     }
 
     /// Rejects an `alg` this type cannot verify, before any key is looked at.
     ///
-    /// Exact match against the two documented literal values (see type-level
-    /// remarks) rather than substring matching -- unlike MachineFile's `alg`,
-    /// which is a compound encryption-prefix/signature-suffix string across 5
-    /// schemes, LicenseFile's `alg` is always ed25519 and always one of exactly
-    /// these two literals, so exact equality is both correct and stricter.
+    /// Exact match against the two documented literal values; see
+    /// `OfflineFileAlgorithm`.
     ///
     /// Split out of `verify(publicKey:)` so the key-set path can raise a bad
     /// `alg` once, up front, instead of once per candidate key.
-    func validateAlgorithm() throws {
-        guard certificate.alg == "base64+ed25519+v2" || certificate.alg == "aes-256-gcm+ed25519+v2" else {
-            throw TamgaCheckoutError.unsupportedAlgorithm(
-                "Unsupported license file algorithm: '\(certificate.alg)'. " +
-                "Only ed25519-signed license files are supported."
-            )
-        }
+    @discardableResult
+    func validateAlgorithm() throws -> OfflineFileAlgorithm {
+        try OfflineFileAlgorithm.parse(certificate.alg, kind: "license")
     }
 
-    /// Full verify pipeline: verifies the Ed25519 signature (fails closed),
+    /// Full verify pipeline: verifies the ML-DSA-87 signature (fails closed),
     /// then decrypts (if `alg` indicates AES-256-GCM) or plain-decodes the
     /// `enc` payload, parses the embedded `{"data": <LicenseResource>}` JSON
     /// into a `License`, and enforces the signed `exp` claim against the
@@ -188,11 +188,12 @@ public struct LicenseFile: Sendable {
         now: Int64,
         options: LicenseVerifyOptions
     ) throws -> VerifiedLicense {
+        let algorithm = try validateAlgorithm()
         guard try verify(publicKey: publicKey) else {
             throw TamgaCheckoutError.signatureVerificationFailed
         }
 
-        let isEncrypted = certificate.alg == "aes-256-gcm+ed25519+v2"
+        let isEncrypted = algorithm.isEncrypted
         if options.requireEncrypted && !isEncrypted {
             throw TamgaCheckoutError.encryptionRequired
         }
@@ -202,22 +203,16 @@ public struct LicenseFile: Sendable {
         }
 
         let jsonBytes: Data
-        switch certificate.alg {
-        case "aes-256-gcm+ed25519+v2":
+        switch algorithm {
+        case .encrypted:
             jsonBytes = try Self.decryptPayload(payloadBytes, licenseKey: licenseKey)
-        case "base64+ed25519+v2":
+        case .plain:
             jsonBytes = payloadBytes
-        default:
-            // Defensive: unreachable in practice since `verify(publicKey:)`
-            // above already validated `alg` is one of these two exact
-            // literals and this method throws immediately if that fails --
-            // kept as an explicit fail-closed branch rather than relying on
-            // that ordering never changing.
-            throw TamgaCheckoutError.unsupportedAlgorithm("Unsupported license file algorithm: '\(certificate.alg)'.")
         }
 
         let payload: JSONAPIPayload<LicenseAttributes>
         do {
+            try StrictJSON.validate(jsonBytes)
             payload = try TamgaJSONCoding.decoder.decode(JSONAPIPayload<LicenseAttributes>.self, from: jsonBytes)
         } catch {
             throw TamgaCheckoutError.offlineFileFormat("License file payload JSON is malformed: \(error)")
@@ -227,7 +222,7 @@ public struct LicenseFile: Sendable {
         // check with nothing to check.
         guard let claims = payload.meta else {
             throw TamgaCheckoutError.offlineFileFormat(
-                "License file payload is missing the signed 'meta' claims (this looks like a pre-v2 file)."
+                "License file payload is missing the signed 'meta' claims."
             )
         }
 
@@ -241,9 +236,10 @@ public struct LicenseFile: Sendable {
         }
 
         // A plain file carries the key in the clear, so nothing about the
-        // decrypt step tied it to the key the caller holds.
-        if !isEncrypted, !licenseKey.isEmpty, let signedKey = attributes.key,
-           !ConstantTime.equals(signedKey, licenseKey) {
+        // decrypt step tied it to the key the caller holds. An empty key is a
+        // mismatch: it must not switch the comparison off.
+        if !isEncrypted, let signedKey = attributes.key,
+           licenseKey.isEmpty || !ConstantTime.equals(signedKey, licenseKey) {
             throw TamgaCheckoutError.licenseKeyMismatch
         }
 
@@ -256,33 +252,6 @@ public struct LicenseFile: Sendable {
                                      requireExpiry: options.requireExpiry)
         try OfflineChecks.checkState(license, claims: claims, now: now, options: options)
         return VerifiedLicense(license: license, claims: claims, rawPayload: jsonBytes)
-    }
-
-    /// The signed claims, read **without** verifying the signature.
-    ///
-    /// Diagnostic only, and used from exactly one place: after every key in a
-    /// caller-supplied key set has failed to verify this file, the `kid` claim
-    /// is the only thing that separates "signed by a key I do not have" from
-    /// "forged". Returns `nil` rather than throwing for every failure -- a
-    /// wrong licence key, a corrupt payload, a pre-v2 file with no claims --
-    /// because at that point the caller gets
-    /// `TamgaCheckoutError.signatureVerificationFailed` either way.
-    ///
-    /// Nothing else in this type reads unverified bytes, and nothing derived
-    /// from these claims is ever returned to a caller as a `License`.
-    func unverifiedClaims(licenseKey: String) -> LicenseFileClaims? {
-        guard let payloadBytes = Data(base64Encoded: certificate.enc) else { return nil }
-        let jsonBytes: Data
-        if certificate.alg == "aes-256-gcm+ed25519+v2" {
-            guard let decrypted = try? Self.decryptPayload(payloadBytes, licenseKey: licenseKey) else {
-                return nil
-            }
-            jsonBytes = decrypted
-        } else {
-            jsonBytes = payloadBytes
-        }
-        return try? TamgaJSONCoding.decoder
-            .decode(JSONAPIPayload<LicenseAttributes>.self, from: jsonBytes).meta
     }
 
     static func decryptPayload(_ payloadBytes: Data, licenseKey: String) throws -> Data {

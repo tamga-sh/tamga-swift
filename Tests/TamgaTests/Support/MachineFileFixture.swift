@@ -30,8 +30,7 @@ struct MachineFileFixture: Sendable, CustomStringConvertible {
     /// the generator's, instead of against its own assumption.
     let encIsDotSeparated: Bool
     /// The account public key, base64, exactly as the server's API publishes
-    /// it: 32 raw bytes for Ed25519, a 65-byte uncompressed X9.63 point for
-    /// ECDSA P-256, and PKCS#1 `RSAPublicKey` DER for RSA.
+    /// it: the 2614-byte ML-DSA-87 SPKI DER.
     let publicKeyB64: String
     /// The `kid` claim the signed payload carries.
     let kid: String
@@ -61,11 +60,7 @@ struct MachineFileFixture: Sendable, CustomStringConvertible {
     /// worse than one that fails loudly.
     var licenseScheme: LicenseScheme? {
         switch scheme {
-        case "Ed25519Sign", "ED25519_SIGN": return .ed25519Sign
-        case "EcdsaP256Sign", "ECDSA_P256_SIGN": return .ecdsaP256Sign
-        case "Rsa2048Pkcs1Sign", "RSA_2048_PKCS1_SIGN": return .rsa2048Pkcs1Sign
-        case "Rsa2048Pkcs1PssSign", "RSA_2048_PKCS1_PSS_SIGN": return .rsa2048Pkcs1PssSign
-        case "Rsa2048JwtRs256", "RSA_2048_JWT_RS256": return .rsa2048JwtRs256
+        case "MlDsa87Sign", "ML_DSA_87_SIGN": return .mlDsa87Sign
         default: return nil
         }
     }
@@ -178,10 +173,6 @@ struct MachineFileFixture: Sendable, CustomStringConvertible {
     ///
     /// Selecting by declared suffix rather than by file name keeps the suite
     /// manifest-driven: a renamed or added fixture is still found.
-    static func declaring(signingSuffix suffix: String) -> [MachineFileFixture] {
-        all.filter { $0.alg.contains("+\(suffix)+") }
-    }
-
     private struct Entry: Decodable {
         let file: String
         let alg: String
@@ -230,6 +221,7 @@ extension TamgaCheckoutError {
         case .proofTooOld: return "proofTooOld"
         case .proofNotYetValid: return "proofNotYetValid"
         case .proofMismatch: return "proofMismatch"
+        case .invalidArgument: return "invalidArgument"
         }
     }
 }
@@ -253,13 +245,27 @@ extension MachineFileFixture {
         } catch TamgaCheckoutError.fileNotYetValid {
             // A file issued after the epoch trips the `iat` clock-rollback check
             // at `now: 0`, and an expired fixture has an `exp` before its `iat`,
-            // so no single clock passes both gates. Read the claims directly:
-            // the signature of every fixture is verified by the tests that use
-            // this helper, which is not what the helper is for.
-            let algorithm = try file.validatedAlgorithm(scheme: scheme)
-            return try #require(file.unverifiedClaims(
-                algorithm: algorithm, licenseKey: licenseKey ?? "", fingerprint: fingerprint))
+            // so no single clock passes both gates. The signature is checked
+            // here first, then the claims are read from the payload directly.
+            #expect(try file.verify(scheme: scheme, publicKey: publicKey))
+            return try payloadClaims(file, scheme: scheme)
         }
+    }
+
+    /// Test-only: the SDK itself never reads a payload's claims outside the
+    /// full verify path.
+    private func payloadClaims(_ file: MachineFile, scheme: LicenseScheme) throws -> LicenseFileClaims {
+        let jsonBytes: Data
+        switch try file.validatedAlgorithm(scheme: scheme) {
+        case .encrypted:
+            let key = Hkdf.deriveMachineFileKey(licenseKey: licenseKey ?? "", fingerprint: fingerprint)
+            jsonBytes = try EncryptedPayloadDecryptor.decryptDotSeparated(
+                file.certificate.enc, key: key, context: "Encrypted machine file")
+        case .plain:
+            jsonBytes = try #require(Data(base64Encoded: file.certificate.enc))
+        }
+        let payload = try TamgaJSONCoding.decoder.decode(JSONAPIPayload<MachineAttributes>.self, from: jsonBytes)
+        return try #require(payload.meta)
     }
 
     /// Bumps exactly one base64 character, leaving the string valid base64 and

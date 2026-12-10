@@ -15,61 +15,45 @@ import PackageDescription
 // Architecture (see CLAUDE.md for the full rationale):
 //   Tamga       -- public Swift API: the HTTP client (TamgaClient/Transport)
 //                  plus offline verification (license files, machine files,
-//                  offline proofs), which needs no network at all.
-//                  All crypto/offline-verification primitives (Ed25519 verify,
-//                  AES-256-GCM open, HKDF-SHA256 derive, ECDSA-P256 and RSA
-//                  verify) are native Swift on apple/swift-crypto -- see
-//                  Sources/Tamga/Crypto/. No FFI boundary, no binary target.
+//                  offline proofs, signed validation responses), which needs no
+//                  network at all. Every crypto primitive (ML-DSA-87 verify with
+//                  a FIPS 204 context string, AES-256-GCM open, HKDF-SHA256
+//                  derive, SHA-384/SHA-512) is native Swift on apple/swift-crypto
+//                  -- see Sources/Tamga/Crypto/. No FFI boundary, no binary target.
 //   TamgaObjC   -- Objective-C interop target. Builds and links, but exports no
 //                  public interface yet.
 //   TamgaTests  -- Swift Testing (import Testing, NOT XCTest).
 //
 // Until 2026-08-12 this package instead bound to tamga-c (a Rust reference
-// implementation exposed through a C ABI) for the same 4 operations, via a
-// TamgaCore binaryTarget + CTamgaShim C target. Deliberately replaced with a
-// native reimplementation -- see CLAUDE.md's "Crypto Architecture" section
-// for why.
+// implementation exposed through a C ABI) via a TamgaCore binaryTarget +
+// CTamgaShim C target. Deliberately replaced with a native reimplementation --
+// see CLAUDE.md's "Crypto Architecture" section for why.
 
-// Linux support.
+// Deployment target: macOS 26 / iOS 26.
 //
-// `platforms:` only constrains Apple platforms; it says nothing about Linux, so this package
-// nominally built for Linux while being impossible to compile there -- every Crypto/ file imported
-// CryptoKit and Rsa.swift imported Security, both Apple-only. Moving to apple/swift-crypto fixes
-// that with ONE code path rather than a `#if canImport(Security)` split: divergent per-platform
-// crypto is precisely what produced the curve-confusion bug class this SDK family's audit found in
-// 3 of 5 reimplementations, and a second implementation is a second place for it to reappear.
+// Tamga signs everything with ML-DSA-87 (FIPS 204), with a context string per
+// signed format. swift-crypto's `Crypto` module re-exports CryptoKit on Apple
+// platforms, and CryptoKit's `MLDSA87` -- including
+// `isValidSignature(_:for:context:)` -- exists only from macOS 26 / iOS 26.
+// There is no pre-26 Apple path: swift-crypto's `CryptoExtras` carries no
+// ML-DSA, so an older OS simply has no verifier. Raising the floor is the
+// honest way to say that; an `@available` split would ship an SDK that
+// compiles on an older OS and cannot verify a single licence there.
 //
-// swift-crypto is pinned to the 5.x line, and the floor is not cosmetic.
+// Linux: `platforms:` says nothing about Linux. There, swift-crypto's `MLDSA87`
+// is its own BoringSSL-backed implementation with the same API, context
+// variant included, so the same source verifies on both.
 //
-// 5.2.0 is the floor (the release that carries every fix below), and the manifest therefore needs
-// swift-tools-version 6.2, which is what swift-crypto 5.0 declares as its own minimum. That is a
-// toolchain floor bump from 6.0: building this package now needs Xcode 26 / Swift 6.2 or newer.
+// swift-crypto is pinned to the 5.x line, floor 5.2.0: it carries the fixes for
+// GHSA-rch3-xxjq-365j (X25519 low-order points) and GHSA-c24m-vphm-p22w (Scrypt
+// maxMemory), neither reachable here, but a range that still admits a release
+// with a published critical advisory is not something to ship. 5.x declares
+// Swift 6.2 as its minimum, hence swift-tools-version 6.2 (Xcode 26 / Swift 6.2
+// or newer), which is also the first PackageDescription with `.v26`.
 //
-// What the floor excludes:
-//   * 3.x -- a memory-safety bug on the RSA public-key parse ERROR path:
-//     `_RSA.Signing.PublicKey(derRepresentation:)` corrupts the heap when the DER fails to parse
-//     (GHSA-8q93-f6xh-4f6f, "double-free when parsing RSA public key fails", fixed in 4.5.1).
-//     Reproduced against 3.15.1 with a standalone probe -- 2000 sequential malformed parses abort
-//     with `nanov2_guard_corruption_detected`, while valid parses never do. That path is reachable
-//     from production with attacker-supplied bytes: `Rsa.importPublicKey` hands it whatever public
-//     key a caller passes for machine-file and offline-proof verification, and a malformed key is
-//     precisely what an attacker would supply. `RsaTests` feeds it a malformed key on purpose.
-//   * 4.x below 4.5.2 -- `keySizeInBits` was derived from the modulus byte length, so a 2041-bit
-//     modulus padded into 256 bytes reported 2048 and passed `Rsa.importPublicKey`'s guard (see
-//     RsaTests.shortModulusDoesNotReportAs2048Bits).
-//   * Every 4.x release, for two advisories fixed only on the 5.x line (5.1.2): GHSA-rch3-xxjq-365j
-//     (X25519 accepts low-order public keys, critical) and GHSA-c24m-vphm-p22w (Scrypt ignores
-//     maxMemory). This SDK uses neither X25519 nor Scrypt, so neither was reachable here, but a
-//     dependency range that still admits a release with a published critical advisory is not
-//     something to ship. GHSA-jwv7-rv4f-rff2 (VOPRF input length, fixed in 5.0.3) is likewise
-//     unused here.
-//
-// 4.0.0 renamed `_CryptoExtras` to `CryptoExtras`, dropping the underscore, so the import below is
-// a supported module name rather than an SPI-flavoured one.
-//
-// `Crypto` forwards to CryptoKit on Apple platforms, so this is not an extra dependency there so
-// much as a portable spelling of the same primitives. `CryptoExtras` supplies RSA, which neither
-// CryptoKit nor `Crypto` expose.
+// `Crypto` forwards to CryptoKit on Apple platforms, so this is not an extra
+// dependency there so much as a portable spelling of the same primitives.
+
 // TamgaObjC is Apple-only and is conditionally excluded below.
 //
 // A Package.swift manifest is Swift evaluated on the host, so `#if canImport(Darwin)` decides at
@@ -88,8 +72,8 @@ let objcTargets: [Target] = []
 let package = Package(
     name: "Tamga",
     platforms: [
-        .macOS(.v13),
-        .iOS(.v16),
+        .macOS(.v26),
+        .iOS(.v26),
     ],
     products: [
         .library(name: "Tamga", targets: ["Tamga"]),
@@ -102,7 +86,6 @@ let package = Package(
             name: "Tamga",
             dependencies: [
                 .product(name: "Crypto", package: "swift-crypto"),
-                .product(name: "CryptoExtras", package: "swift-crypto"),
             ]
         ),
         .testTarget(
@@ -110,7 +93,6 @@ let package = Package(
             dependencies: [
                 "Tamga",
                 .product(name: "Crypto", package: "swift-crypto"),
-                .product(name: "CryptoExtras", package: "swift-crypto"),
             ],
             // Real `.machine` files produced by the tamga-api server's own
             // `encode_machine_file`, plus the `manifest.json` describing them.
@@ -130,10 +112,11 @@ let package = Package(
                 // suite runs offline, and NOT generated here: a vector an SDK
                 // produced can only prove that SDK agrees with itself.
                 .copy("Fixtures/Fingerprint"),
-                // The cross-SDK golden vectors for signed validation responses
-                // and offline proofs v2, byte-identical to the copies in
-                // docs/plans/2026-11-30-security-hardening/vectors. Produced by
-                // that folder's gen_vectors.py, never by this repo.
+                // The cross-SDK ML-DSA-87 verify-only vectors (licence and
+                // machine files, the wrong-context set, offline proofs v3,
+                // signed validation responses), byte-identical to tamga-api's
+                // tests/fixtures. Produced there by an independent generator,
+                // never by this repo.
                 .copy("Fixtures/Vectors"),
                 // The shared hardware-fingerprint vectors (scheme tamga-hw-v1),
                 // byte-identical to the frozen copy in

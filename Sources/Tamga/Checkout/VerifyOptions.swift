@@ -103,8 +103,21 @@ enum ConstantTime {
 /// The checks `LicenseFile` and `MachineFile` share, kept in one place so the
 /// two cannot drift apart on the clock rules.
 enum OfflineChecks {
+    /// The latest clock accepted: 9999-12-31T23:59:59Z. Bounding the clock on
+    /// both sides keeps every `now ± skew` comparison free of overflow.
+    static let latestClock: Int64 = 253_402_300_799
+
+    /// Refuses a clock before the epoch or past `latestClock`.
+    static func validateClock(_ now: Int64) throws {
+        guard (0...latestClock).contains(now) else {
+            throw TamgaCheckoutError.invalidArgument(
+                "The verification clock \(now) is not between 0 and \(latestClock) unix seconds.")
+        }
+    }
+
     /// Applies the file `exp` and `iat` rules.
     static func checkTimes(claims: LicenseFileClaims, now: Int64, requireExpiry: Bool) throws {
+        try validateClock(now)
         let skew = LicenseFile.clockSkewToleranceSeconds
         // The signature proves the file is authentic. It does not prove it is
         // still valid -- that is this check, and skipping it is what made v1

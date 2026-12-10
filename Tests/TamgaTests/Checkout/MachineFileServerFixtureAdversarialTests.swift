@@ -87,58 +87,31 @@ struct MachineFileServerFixtureAdversarialTests {
 
     // MARK: - alg
 
-    /// M1. `alg` is outside the signature, so stripping `+v2` costs an attacker
-    /// one edit and leaves the file cryptographically valid. A verifier that
-    /// only substring-matched the encoding prefix accepted the result, which
-    /// re-admits a format with no signed `exp` and an AES key derived by
-    /// zero-padding the license key.
+    /// `alg` is outside the signature, so an attacker can rewrite it on a file
+    /// that still verifies. Every rewrite but the two exact values must be
+    /// refused, including the pre-ML-DSA strings an older server emitted.
     @Test(
-        "a downgraded alg with no +v2 is rejected, even though its signature still verifies",
-        arguments: MachineFileFixture.all
-    )
-    func downgradedAlgIsRejected(fixture: MachineFileFixture) throws {
-        let downgraded = fixture.alg.replacingOccurrences(of: "+\(MachineFileAlgorithm.versionMarker)", with: "")
-        #expect(downgraded != fixture.alg)
-
-        let file = try MachineFile.parse(try fixture.rewrapped(alg: downgraded))
-        let scheme = try #require(fixture.licenseScheme)
-        let publicKey = try #require(fixture.publicKey)
-
-        let error = checkoutError { _ = try file.verify(scheme: scheme, publicKey: publicKey) }
-        #expect(error?.caseName == "unsupportedAlgorithm")
-    }
-
-    @Test(
-        "alg variants a substring check would have accepted are rejected",
+        "alg rewrites are rejected even though the signature still verifies",
         arguments: MachineFileFixture.all.filter { !$0.encrypted }
     )
-    func nearMissAlgStringsAreRejected(fixture: MachineFileFixture) throws {
+    func rewrittenAlgStringsAreRejected(fixture: MachineFileFixture) throws {
         let scheme = try #require(fixture.licenseScheme)
         let publicKey = try #require(fixture.publicKey)
-        let suffix = try MachineFileAlgorithm.parse(fixture.alg).signingSuffix
-
-        // Every one of these contains "base64" and the right signing suffix, so
-        // the `alg.contains(...)` pair this replaces accepted all of them.
-        let nearMisses = [
-            "base64+\(suffix)+v3",
-            "base64+\(suffix)+v2junk",
-            "xbase64+\(suffix)+v2",
-            "base64+\(suffix)",
-            "base64+\(suffix)+v1",
-            "not-an-encoding+\(suffix)+v2",
-            "base64++v2"
+        let rewrites = [
+            "base64+ed25519+v2", "base64+ecdsa-p384+v2", "base64+rsa-sha256+v2", "base64+ml-dsa-87+v2",
+            "base64+ml-dsa-65", "xbase64+ml-dsa-87", "base64+ml-dsa-87junk", "base64", ""
         ]
 
-        for alg in nearMisses {
+        for alg in rewrites {
             let file = try MachineFile.parse(try fixture.rewrapped(alg: alg))
             let error = checkoutError { _ = try file.verify(scheme: scheme, publicKey: publicKey) }
             #expect(error?.caseName == "unsupportedAlgorithm", "alg '\(alg)' should have been rejected")
         }
     }
 
-    /// Swapping the encoding prefix is the other half of an attacker-controlled
-    /// `alg`: it re-points the payload branch at a decoder the bytes were never
-    /// framed for. It must fail cleanly rather than reach a decrypt.
+    /// Swapping the encoding prefix re-points the payload branch at a decoder
+    /// the bytes were never framed for. It must fail cleanly rather than reach
+    /// a decrypt.
     @Test(
         "an encoding prefix that contradicts the payload fails cleanly",
         arguments: MachineFileFixture.all.filter { !$0.encrypted && !$0.expired }
@@ -146,9 +119,8 @@ struct MachineFileServerFixtureAdversarialTests {
     func swappedEncodingPrefixFailsCleanly(fixture: MachineFileFixture) throws {
         let scheme = try #require(fixture.licenseScheme)
         let publicKey = try #require(fixture.publicKey)
-        let suffix = try MachineFileAlgorithm.parse(fixture.alg).signingSuffix
 
-        let file = try MachineFile.parse(try fixture.rewrapped(alg: "aes-256-gcm+\(suffix)+v2"))
+        let file = try MachineFile.parse(try fixture.rewrapped(alg: OfflineFileAlgorithm.encrypted.rawValue))
         let error = checkoutError {
             _ = try file.verifyAndDecrypt(
                 scheme: scheme, publicKey: publicKey,
@@ -161,25 +133,16 @@ struct MachineFileServerFixtureAdversarialTests {
     }
 
     /// The mirror of `swappedEncodingPrefixFailsCleanly`, and a standing guard
-    /// on `Data(base64Encoded:)` being used STRICTLY here.
-    ///
-    /// A dot-separated `enc` relabelled `base64+...` must fail. It does today
-    /// because Foundation's decoder rejects the `.` by default -- but pass
-    /// `.ignoreUnknownCharacters` and it becomes lenient, silently drops the
-    /// `.`, and decodes `nonce_b64 + cipher_b64` as one stream. Both halves are
-    /// a multiple of 4 characters long, so that concatenation reconstructs
-    /// `nonce || ciphertext || tag` byte-for-byte and the old 12-byte slice
-    /// lands correctly by accident. That is exactly what happens in the SDKs
-    /// built on CPython's and Node's lenient decoders, where this bug is
-    /// wrong-by-construction but not observable. If anyone ever "helpfully"
-    /// makes this decoder forgiving, this test is what notices.
+    /// on `Data(base64Encoded:)` being used STRICTLY here: with
+    /// `.ignoreUnknownCharacters` the decoder would drop the `.` and decode
+    /// `nonce_b64 + cipher_b64` as one stream, which reconstructs the bytes by
+    /// accident. If anyone makes this decoder forgiving, this test notices.
     @Test(
         "an encrypted enc relabelled as plain base64 is refused, not leniently decoded",
         arguments: MachineFileFixture.all.filter(\.encrypted)
     )
     func dotSeparatedEncIsNotAcceptedAsPlainBase64(fixture: MachineFileFixture) throws {
-        let suffix = try MachineFileAlgorithm.parse(fixture.alg).signingSuffix
-        let file = try MachineFile.parse(try fixture.rewrapped(alg: "base64+\(suffix)+v2"))
+        let file = try MachineFile.parse(try fixture.rewrapped(alg: OfflineFileAlgorithm.plain.rawValue))
         let scheme = try #require(fixture.licenseScheme)
         let publicKey = try #require(fixture.publicKey)
 
@@ -192,57 +155,27 @@ struct MachineFileServerFixtureAdversarialTests {
         #expect(error?.caseName == "offlineFileFormat")
     }
 
-    @Test(
-        "a file may not be verified under a scheme its own alg contradicts",
-        arguments: MachineFileFixture.all
-    )
-    func schemeMismatchIsRejected(fixture: MachineFileFixture) throws {
-        let actual = try #require(fixture.licenseScheme)
-        let publicKey = try #require(fixture.publicKey)
-        let file = try MachineFile.parse(fixture.pem())
-
-        let others: [LicenseScheme] = [.ed25519Sign, .ecdsaP256Sign, .rsa2048Pkcs1Sign, .rsa2048Pkcs1PssSign]
-        for scheme in others where MachineFileAlgorithm.signingSuffix(for: scheme)
-            != MachineFileAlgorithm.signingSuffix(for: actual) {
-            let error = checkoutError { _ = try file.verify(scheme: scheme, publicKey: publicKey) }
-            // Rejected on the cross-check, not merely returned `false` by a
-            // verifier handed a key of the wrong type.
-            #expect(error?.caseName == "unsupportedAlgorithm", "\(fixture.name) under \(scheme.rawValue)")
-        }
-    }
-
-    // MARK: - Scheme confusion
+    // MARK: - Scheme
 
     @Test(
-        "RSA_2048_JWT_RS256 is refused before anything else happens",
+        "a licence scheme other than ML_DSA_87_SIGN is refused before anything else happens",
         arguments: MachineFileFixture.all
     )
-    func jwtRs256IsRefusedUpFront(fixture: MachineFileFixture) throws {
+    func removedSchemesAreRefusedUpFront(fixture: MachineFileFixture) throws {
         let file = try MachineFile.parse(fixture.pem())
         let publicKey = try #require(fixture.publicKey)
 
-        let error = checkoutError { _ = try file.verify(scheme: .rsa2048JwtRs256, publicKey: publicKey) }
-        #expect(error?.caseName == "schemeNotSupported")
+        for wire in ["ED25519_SIGN", "ECDSA_P256_SIGN", "ECDSA_P384_SIGN", "RSA_2048_JWT_RS256"] {
+            let error = checkoutError {
+                _ = try file.verify(scheme: LicenseScheme(wireValue: wire), publicKey: publicKey)
+            }
+            #expect(error?.caseName == "schemeNotSupported", "\(wire)")
+        }
     }
 
-    /// The reason the scheme has to come from the caller and cannot be read out
-    /// of the file: `RSA_2048_PKCS1_SIGN` and `RSA_2048_JWT_RS256` both
-    /// serialize to `rsa-sha256`, so these are the SAME bytes with the SAME
-    /// `alg`, and the only thing separating "verifies" from "refused" is the
-    /// scheme the caller supplied from its own license record.
-    @Test("an identical rsa-sha256 file verifies under PKCS1 and is refused under JWT_RS256")
-    func rsaSha256SuffixCannotNameItsOwnScheme() throws {
-        let candidates = MachineFileFixture.declaring(signingSuffix: "rsa-sha256").filter { !$0.expired }
-        #expect(!candidates.isEmpty, "the manifest should carry at least one rsa-sha256 fixture")
-
-        for fixture in candidates {
-            let file = try MachineFile.parse(fixture.pem())
-            let publicKey = try #require(fixture.publicKey)
-
-            #expect(try file.verify(scheme: .rsa2048Pkcs1Sign, publicKey: publicKey))
-
-            let error = checkoutError { _ = try file.verify(scheme: .rsa2048JwtRs256, publicKey: publicKey) }
-            #expect(error?.caseName == "schemeNotSupported")
-        }
+    @Test("a server fixture does not verify under another account's key", arguments: MachineFileFixture.all)
+    func otherKeyIsRejected(fixture: MachineFileFixture) throws {
+        let file = try MachineFile.parse(fixture.pem())
+        #expect(try !file.verify(scheme: .mlDsa87Sign, publicKey: TestMlDsaKey().spki))
     }
 }

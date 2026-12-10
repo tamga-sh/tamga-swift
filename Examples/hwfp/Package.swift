@@ -6,7 +6,7 @@ import PackageDescription
 // unchanged.
 let package = Package(
     name: "hwfp",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v26)],
     dependencies: [.package(name: "tamga-swift", path: "../..")],
     targets: [
         .executableTarget(

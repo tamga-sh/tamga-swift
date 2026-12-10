@@ -157,14 +157,14 @@ struct TamgaClientTests {
     func generateOfflineProofReturnsProofFromMeta() async throws {
         let performer = MockPerformer()
         await performer.enqueue(body: """
-        {"data":{"id":"mach-1","type":"machines","attributes":{}},"meta":{"proof":"v1x0.abc"}}
+        {"data":{"id":"mach-1","type":"machines","attributes":{}},"meta":{"proof":"v3.abc.def"}}
         """)
 
         let result = try await TamgaClient.mocked(performer).generateOfflineProof(
             machineId: "mach-1", dataset: ["cores": .int(4)])
 
         #expect(await performer.requestBody(at: 0) == "{\"meta\":{\"dataset\":{\"cores\":4}}}")
-        #expect(result.proof == "v1x0.abc")
+        #expect(result.proof == "v3.abc.def")
         #expect(result.machine.id == "mach-1")
     }
 
@@ -275,7 +275,7 @@ struct TamgaClientTests {
         let performer = MockPerformer()
         await performer.enqueue(body: """
         {"data":{"id":"mf-1","type":"machine-files","attributes":{\
-        "certificate":"-----BEGIN MACHINE FILE-----","algorithm":"aes-256-gcm+ed25519"}}}
+        "certificate":"-----BEGIN MACHINE FILE-----","algorithm":"aes-256-gcm+ml-dsa-87"}}}
         """)
 
         let pem = try await TamgaClient.mocked(performer).checkOutMachine(
@@ -292,10 +292,12 @@ struct TamgaClientTests {
         let performer = MockPerformer()
         let client = TamgaClient.mocked(performer)
 
-        await #expect(throws: TamgaCheckoutError.self) {
+        await #expect(throws: TamgaCheckoutError.ttlInvalid(
+            "ttl must be greater than 0 and at most 31536000 seconds, got 0.")) {
             _ = try await client.checkOutLicense("lic-1", options: CheckOutOptions(ttl: 0))
         }
-        await #expect(throws: TamgaCheckoutError.self) {
+        await #expect(throws: TamgaCheckoutError.ttlInvalid(
+            "ttl must be greater than 0 and at most 31536000 seconds, got 31536001.")) {
             _ = try await client.checkOutLicense(
                 "lic-1", options: CheckOutOptions(ttl: CheckOutOptions.maxTtlSeconds + 1))
         }

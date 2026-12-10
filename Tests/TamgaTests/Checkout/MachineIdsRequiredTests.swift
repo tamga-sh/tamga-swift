@@ -23,7 +23,7 @@ struct MachineIdsRequiredTests {
     /// Every public stand-alone entry point, so none can be left behind.
     private func entryPoints(_ spec: SignedFileBuilder.Machine) throws -> [(String, () throws -> Void)] {
         let pem = builder.machineFile(spec)
-        let publicKey = builder.privateKey.publicKey.rawRepresentation
+        let publicKey = builder.privateKey.spki
         let key = SignedFileBuilder.licenseKey
         let print = SignedFileBuilder.fingerprint
         let keys = [builder.signingKey]
@@ -31,32 +31,32 @@ struct MachineIdsRequiredTests {
         return [
             ("verifyWithClaims(publicKey, now:)", {
                 _ = try MachineFile.parse(pem).verifyWithClaims(
-                    scheme: .ed25519Sign, publicKey: publicKey, licenseKey: key,
+                    scheme: .mlDsa87Sign, publicKey: publicKey, licenseKey: key,
                     fingerprint: print, now: Self.now)
             }),
             ("verifyWithClaims(publicKey, options:)", {
                 _ = try MachineFile.parse(pem).verifyWithClaims(
-                    scheme: .ed25519Sign, publicKey: publicKey, licenseKey: key,
+                    scheme: .mlDsa87Sign, publicKey: publicKey, licenseKey: key,
                     fingerprint: print, options: options)
             }),
             ("verifyAndDecrypt(publicKey)", {
                 _ = try MachineFile.parse(pem).verifyAndDecrypt(
-                    scheme: .ed25519Sign, publicKey: publicKey, licenseKey: key,
+                    scheme: .mlDsa87Sign, publicKey: publicKey, licenseKey: key,
                     fingerprint: print, options: options)
             }),
             ("verifyWithClaims(signingKeys, now:)", {
                 _ = try MachineFile.parse(pem).verifyWithClaims(
-                    signingKeys: keys, scheme: .ed25519Sign, licenseKey: key,
+                    signingKeys: keys, scheme: .mlDsa87Sign, licenseKey: key,
                     fingerprint: print, now: Self.now)
             }),
             ("verifyWithClaims(signingKeys, options:)", {
                 _ = try MachineFile.parse(pem).verifyWithClaims(
-                    signingKeys: keys, scheme: .ed25519Sign, licenseKey: key,
+                    signingKeys: keys, scheme: .mlDsa87Sign, licenseKey: key,
                     fingerprint: print, options: options)
             }),
             ("verifyAndDecrypt(signingKeys)", {
                 _ = try MachineFile.parse(pem).verifyAndDecrypt(
-                    signingKeys: keys, scheme: .ed25519Sign, licenseKey: key,
+                    signingKeys: keys, scheme: .mlDsa87Sign, licenseKey: key,
                     fingerprint: print, options: options)
             })
         ]
@@ -128,11 +128,11 @@ struct MachineIdsRequiredTests {
         """.utf8)
         let enc = CheckoutFixture.plainEnc(json: json)
         let pem = CheckoutFixture.wrapMachinePEM(
-            enc: enc, sig: CheckoutFixture.ed25519Sign(enc: enc, privateKey: builder.privateKey),
-            alg: "base64+ed25519+v2")
+            enc: enc, sig: CheckoutFixture.machineSign(enc: enc, privateKey: builder.privateKey),
+            alg: "base64+ml-dsa-87")
 
         let verified = try MachineFile.parse(pem).verifyWithClaims(
-            signingKeys: [builder.signingKey], scheme: .ed25519Sign,
+            signingKeys: [builder.signingKey], scheme: .mlDsa87Sign,
             licenseKey: SignedFileBuilder.licenseKey, fingerprint: SignedFileBuilder.fingerprint,
             options: MachineVerifyOptions(now: Self.now))
 

@@ -9,8 +9,9 @@ import Tamga
 
 // 1. Keys compiled into your build, never fetched at runtime. Keep retired keys
 //    in the list and ship a new key in a release *before* the account rotates.
+//    `publicKey` is the account's `mlDsa87PublicKey`: base64 of the 2614-byte SPKI.
 let embeddedKeys = [
-    TamgaSigningKey.ed25519(publicKey: "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=")
+    TamgaSigningKey.mlDsa87(publicKey: "MIIKMjALBglghkgBZQMEAxMDggohAB6tz1Jz1EEh...")
 ]
 
 // The product this app is. One account signs every product with one key set,
@@ -61,14 +62,14 @@ func activate(_ client: TamgaClient, licenseId: String, fingerprint: String) asy
     }
 }
 
-// 6. Offline proof v2: put a fresh nonce of your own in the dataset, and bound the age.
+// 6. Offline proof v3: put a fresh nonce of your own in the dataset, and bound the age.
 func verifyProof(
-    _ proof: String, expectedNonce: String, machine: ProofV2Expectation, trustedNow: Int64
-) throws -> VerifiedProofV2 {
+    _ proof: String, expectedNonce: String, machine: ProofV3Expectation, trustedNow: Int64
+) throws -> VerifiedProofV3 {
     var expected = machine
     expected.productId = myProductId
     expected.dataset = .object(["nonce": .string(expectedNonce)])
-    return try MachineProof.verifyV2(
+    return try MachineProof.verifyV3(
         proof, signingKeys: embeddedKeys, expected: expected,
         maxAge: .seconds(300), now: trustedNow)
 }

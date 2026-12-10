@@ -5,110 +5,94 @@ import Testing
 @testable import Tamga
 
 /// `TamgaSigningKey`, and above all the derivation of a `kid` from a public
-/// key -- the one rule this whole feature rests on.
+/// key -- the one rule key selection rests on.
 @Suite("TamgaSigningKey")
 struct SigningKeyTests {
     // MARK: - The key-id rule, against bytes this repo did not produce
 
-    /// Every `kid` in the server-generated fixture manifest reproduces from
-    /// that fixture's own published public key under `keyId(forPublicKey:)`.
-    ///
-    /// Twelve fixtures, four signing schemes, all produced by the tamga-api
-    /// encoder rather than by this repo -- so a client-side misreading of the
-    /// rule cannot agree with itself here the way a self-generated fixture
-    /// would let it.
-    ///
-    /// **What this proves and what it does not.** For the Ed25519 fixtures it
-    /// proves the *hash rule*: first eight bytes of SHA-256 over the public key
-    /// string, hex. The regenerated set is produced by the server's own
-    /// serializer, which derives every file's `kid` from the account's Ed25519
-    /// public key whatever the signing scheme
-    /// (`check_out_machine.rs:125-127`). So for an ECDSA or RSA fixture the
-    /// `kid` is deliberately NOT the hash of that fixture's own `public_key_b64`:
-    /// the claim names a key that did not sign the file, which is why
-    /// `verifyWithClaims(signingKeys:scheme:...)` refuses non-Ed25519 schemes
-    /// instead of trusting it.
-    @Test("an Ed25519 fixture's kid reproduces from its own public key",
-          arguments: MachineFileFixture.all.filter { $0.licenseScheme == .ed25519Sign })
-    func keyIdMatchesEveryEd25519Fixture(fixture: MachineFileFixture) {
+    /// Every `kid` the server wrote into a machine file reproduces from the
+    /// fixture's own published public key.
+    @Test("a server fixture's kid reproduces from its own public key", arguments: MachineFileFixture.all)
+    func keyIdMatchesEveryFixture(fixture: MachineFileFixture) {
         #expect(TamgaSigningKey.keyId(forPublicKey: fixture.publicKeyB64) == fixture.kid)
     }
 
-    @Test("an ECDSA or RSA fixture's kid names the account's Ed25519 key, not its own signing key",
-          arguments: MachineFileFixture.all.filter { $0.licenseScheme != .ed25519Sign })
-    func keyIdOfANonEd25519FixtureIsNotItsOwnKey(fixture: MachineFileFixture) {
-        #expect(fixture.kid.count == 16)
-        #expect(TamgaSigningKey.keyId(forPublicKey: fixture.publicKeyB64) != fixture.kid)
+    @Test("the shared vector key's kid reproduces: SHA-384 over the SPKI DER, first 8 bytes, hex")
+    func keyIdMatchesTheVector() throws {
+        let vectors = try MlDsaVectors.load()
+        #expect(TamgaSigningKey.keyId(forPublicKey: vectors.key.publicKeySpkiB64) == vectors.key.kid)
+        #expect(vectors.key.kid == "b3ff80b967190625")
     }
 
-    /// The single most likely way to get this wrong: hashing the decoded key
-    /// bytes instead of the base64 string.
-    ///
-    /// `key_id(ed25519_public_key: &str)` takes a string and calls
-    /// `.as_bytes()` on it, so the base64 *text* is the preimage. Both forms
-    /// are 32-ish bytes of plausible-looking input and both produce a
-    /// plausible-looking hex id, so nothing about the output says which was
-    /// used -- only a test comparing them does.
-    @Test("the kid hashes the base64 string, not the decoded key bytes",
-          arguments: MachineFileFixture.all.filter { $0.licenseScheme == .ed25519Sign })
-    func keyIdHashesTheStringNotTheDecodedBytes(fixture: MachineFileFixture) throws {
-        let decoded = try #require(Data(base64Encoded: fixture.publicKeyB64))
-        let fromDecodedBytes = SHA256.hash(data: decoded)
-            .prefix(8)
-            .map { String(format: "%02x", $0) }
-            .joined()
-
-        #expect(TamgaSigningKey.keyId(forPublicKey: fixture.publicKeyB64) == fixture.kid)
-        #expect(fromDecodedBytes != fixture.kid)
+    /// The likely misreadings: hashing the base64 text, hashing only the raw
+    /// 2592-byte key, or using SHA-256. Each yields a plausible 16-hex id, so
+    /// only a comparison says which rule was used.
+    @Test("the kid hashes the decoded SPKI DER, not the text, not the raw key, not with SHA-256")
+    func keyIdUsesTheRightPreimageAndHash() throws {
+        let vectors = try MlDsaVectors.load()
+        let text = vectors.key.publicKeySpkiB64
+        let der = try #require(Data(base64Encoded: text))
+        func hex<D: Sequence>(_ digest: D) -> String where D.Element == UInt8 {
+            digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        }
+        #expect(hex(SHA384.hash(data: der)) == vectors.key.kid)
+        #expect(hex(SHA384.hash(data: Data(text.utf8))) != vectors.key.kid)
+        #expect(hex(SHA384.hash(data: der.dropFirst(MlDsa87.spkiPrefix.count))) != vectors.key.kid)
+        #expect(hex(SHA256.hash(data: der)) != vectors.key.kid)
     }
 
-    /// Eight bytes, so sixteen hex characters -- not eight characters, which is
-    /// the other easy misreading of "first eight bytes ... hex-encoded".
     @Test("a kid is sixteen lowercase hex characters")
-    func keyIdIsEightBytesOfHex() {
-        let kid = TamgaSigningKey.keyId(forPublicKey: "AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g=")
+    func keyIdIsEightBytesOfHex() throws {
+        let kid = try #require(TamgaSigningKey.keyId(forPublicKey: TestMlDsaKey().spkiBase64))
         #expect(kid.count == 16)
         #expect(kid.allSatisfy { $0.isHexDigit && !$0.isUppercase })
     }
 
-    /// The server hashes whatever string is in the column, including an empty
-    /// one: `key_id(account.ed25519_public_key.as_deref().unwrap_or_default())`
-    /// (`check_out_license.rs:92-94`). An account predating the public-key
-    /// backfill therefore stamps every file it signs with the SHA-256 of the
-    /// empty string, which is one constant `kid` shared across every such
-    /// account (`key_material.rs:78-82` records this as a real past state).
-    /// Pinned here so the value is recognisable if it ever shows up in a
-    /// support report.
-    @Test("the empty-key legacy kid is the SHA-256 of the empty string")
-    func keyIdOfTheEmptyStringIsTheLegacyConstant() {
-        #expect(TamgaSigningKey.keyId(forPublicKey: "") == "e3b0c44298fc1c14")
-    }
-
     @Test("different keys get different ids")
     func keyIdDiffersPerKey() {
-        let first = TamgaSigningKey.keyId(forPublicKey: "AAAA")
-        let second = TamgaSigningKey.keyId(forPublicKey: "AAAB")
-        #expect(first != second)
+        #expect(TestMlDsaKey().signingKey.kid != TestMlDsaKey().signingKey.kid)
+    }
+
+    /// No id is derived for something that is not an ML-DSA-87 SPKI: a wrong
+    /// prefix, a wrong length, the raw key without its prefix, an Ed25519 or
+    /// P-384 key, or text that is not base64.
+    @Test("keyId is nil for anything but a well-formed ML-DSA-87 SPKI")
+    func keyIdRefusesOtherKeys() throws {
+        let spki = TestMlDsaKey().spki
+        var wrongPrefix = spki
+        wrongPrefix[5] ^= 0x01
+        let candidates: [String] = [
+            "", "not base64 !!", "AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g=",
+            Data(spki.dropFirst(MlDsa87.spkiPrefix.count)).base64EncodedString(),
+            Data(spki.dropLast()).base64EncodedString(),
+            (spki + Data([0])).base64EncodedString(),
+            wrongPrefix.base64EncodedString()
+        ]
+        for candidate in candidates {
+            #expect(TamgaSigningKey.keyId(forPublicKey: candidate) == nil, "\(candidate.prefix(16))")
+            #expect(TamgaSigningKey.mlDsa87(publicKey: candidate).isUsableMlDsa87 == false)
+        }
     }
 
     // MARK: - The model
 
-    @Test("ed25519(publicKey:) derives the kid rather than being told it")
-    func ed25519FactoryDerivesTheKid() {
-        let published = "AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g="
-        let key = TamgaSigningKey.ed25519(publicKey: published)
+    @Test("mlDsa87(publicKey:) derives the kid rather than being told it")
+    func factoryDerivesTheKid() throws {
+        let vectors = try MlDsaVectors.load()
+        let key = TamgaSigningKey.mlDsa87(publicKey: vectors.key.publicKeySpkiB64)
 
-        #expect(key.kid == TamgaSigningKey.keyId(forPublicKey: published))
-        #expect(key.kid == "dc45aa88aa947b02")
-        #expect(key.algorithm == TamgaSigningKey.ed25519Algorithm)
+        #expect(key.kid == vectors.key.kid)
+        #expect(key.algorithm == TamgaSigningKey.mlDsa87Algorithm)
+        #expect(key.algorithm == "ml_dsa_87")
         #expect(key.status == TamgaSigningKey.activeStatus)
         #expect(key.isRetired == false)
         #expect(key.keyIdIsSelfConsistent)
+        #expect(key.isUsableMlDsa87)
     }
 
     @Test("a key whose published id disagrees with its own bytes says so")
     func selfConsistencyIsCheckable() {
-        let honest = TamgaSigningKey.ed25519(publicKey: "AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g=")
+        let honest = TestMlDsaKey().signingKey
         let mislabelled = TamgaSigningKey(kid: "0000000000000000", publicKey: honest.publicKey)
 
         #expect(honest.keyIdIsSelfConsistent)
@@ -116,13 +100,18 @@ struct SigningKeyTests {
         #expect(mislabelled.computedKeyId == honest.kid)
     }
 
+    @Test("a key of another algorithm is not usable, even with ML-DSA bytes")
+    func otherAlgorithmIsNotUsable() {
+        let bytes = TestMlDsaKey().spkiBase64
+        #expect(TamgaSigningKey(kid: "k", algorithm: "ecdsa_p384", publicKey: bytes).isUsableMlDsa87 == false)
+        #expect(TamgaSigningKey(kid: "k", algorithm: "", publicKey: bytes).isUsableMlDsa87 == false)
+    }
+
     @Test("publicKeyBytes decodes the published base64, and is nil for anything else")
     func publicKeyBytesDecodes() throws {
-        let key = TamgaSigningKey.ed25519(publicKey: "AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g=")
-        let bytes = try #require(key.publicKeyBytes)
-        #expect(bytes.count == 32)
-
-        #expect(TamgaSigningKey.ed25519(publicKey: "not base64 !!").publicKeyBytes == nil)
+        let bytes = try #require(TestMlDsaKey().signingKey.publicKeyBytes)
+        #expect(bytes.count == MlDsa87.spkiLength)
+        #expect(TamgaSigningKey.mlDsa87(publicKey: "not base64 !!").publicKeyBytes == nil)
     }
 
     @Test("a retired key reports itself retired")
@@ -139,20 +128,42 @@ struct SigningKeyTests {
 
     @Test("each signing-key error renders its own distinguishable message")
     func errorsRenderDistinctly() {
-        let unknown = TamgaSigningKeyError.unknownSigningKey(kid: "deadbeefdeadbeef", available: ["aaaa"])
+        let failed = TamgaSigningKeyError.signatureVerificationFailed(available: ["aaaa", "bbbb"])
         let noneUsable = TamgaSigningKeyError.noUsableSigningKey(available: [])
-        let notApplicable = TamgaSigningKeyError.keyIdNotApplicable(scheme: "RSA_2048_PKCS1_SIGN")
 
-        #expect(unknown.errorDescription?.contains("deadbeefdeadbeef") == true)
-        #expect(unknown.errorDescription?.contains("aaaa") == true)
+        #expect(failed.errorDescription
+            == "Signature verification failed under every key in the set (tried: aaaa, bbbb).")
         #expect(noneUsable.errorDescription?.contains("empty") == true)
-        #expect(notApplicable.errorDescription?.contains("RSA_2048_PKCS1_SIGN") == true)
 
-        // Non-empty availability lists are rendered too, not just counted.
-        let noneUsableWithEntries = TamgaSigningKeyError.noUsableSigningKey(available: ["rsa-1"])
-        #expect(noneUsableWithEntries.errorDescription?.contains("rsa-1") == true)
+        let noneUsableWithEntries = TamgaSigningKeyError.noUsableSigningKey(available: ["old-1"])
+        #expect(noneUsableWithEntries.errorDescription?.contains("old-1") == true)
+    }
 
-        let unknownWithNoKeys = TamgaSigningKeyError.unknownSigningKey(kid: "kid-1", available: [])
-        #expect(unknownWithNoKeys.errorDescription?.contains("kid-1") == true)
+    @Test("a retired date makes a key retired, whatever its status says")
+    func retiredDateMeansRetired() {
+        let spki = TestMlDsaKey().spkiBase64
+        let dated = TamgaSigningKey(
+            kid: "k", algorithm: TamgaSigningKey.mlDsa87Algorithm, publicKey: spki,
+            status: TamgaSigningKey.activeStatus, created: nil, retired: Date(timeIntervalSince1970: 0))
+        #expect(dated.isRetired)
+        #expect(!dated.isLive)
+        #expect(TamgaSigningKey.mlDsa87(publicKey: spki, status: TamgaSigningKey.retiredStatus).isRetired)
+    }
+
+    /// An allowlist: only exactly "active" with no retired date is live.
+    @Test("only status exactly \"active\" with no retired date is live", arguments: [
+        ("active", true), ("retired", false), ("", false), ("Active", false), ("ACTIVE", false),
+        (" active", false), ("suspended", false)
+    ])
+    func liveIsAnAllowlist(status: String, isLive: Bool) {
+        let key = TamgaSigningKey.mlDsa87(publicKey: TestMlDsaKey().spkiBase64, status: status)
+        #expect(key.isLive == isLive, "\(status.debugDescription)")
+        #expect(key.isRetired == !isLive)
+    }
+
+    @Test("a pinned key built with the default status is live")
+    func pinnedKeyIsLive() {
+        #expect(TamgaSigningKey.mlDsa87(publicKey: TestMlDsaKey().spkiBase64).isLive)
+        #expect(TamgaSigningKey(kid: "k", publicKey: TestMlDsaKey().spkiBase64).isLive)
     }
 }

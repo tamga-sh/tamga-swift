@@ -25,8 +25,13 @@ public enum TamgaOffline {
     ///
     /// `options` (the product pin, `requireEncrypted`, `requireExpiry`, the
     /// clock) apply to the licence, and the last three to the machine file as
-    /// well. The machine file's scheme is the licence's own `scheme` (Ed25519 or
-    /// none; the key-set path verifies Ed25519 only).
+    /// well. The machine file's scheme is the licence's own `scheme`
+    /// (`ML_DSA_87_SIGN` or unset; anything else is refused).
+    ///
+    /// Each file is verified as the kind its argument names: `licenseFile` with
+    /// the licence-file context and `machineFile` with the machine-file
+    /// context, and each must carry its own `BEGIN` label. Swapping the two
+    /// arguments fails.
     ///
     /// `signingKeys` must be keys compiled into the app: see
     /// `TamgaClient.listSigningKeys()` for why a fetched set is not a trust
@@ -47,10 +52,7 @@ public enum TamgaOffline {
         let license = try LicenseFile.parse(licenseFile).verifyWithClaims(
             signingKeys: signingKeys, licenseKey: credentials.licenseKey, options: options)
 
-        guard let scheme = LicenseScheme(rawValue: license.license.scheme ?? "") else {
-            throw TamgaCheckoutError.unsupportedAlgorithm(
-                "The license declares a signing scheme this SDK does not recognise.")
-        }
+        let scheme = LicenseScheme(wireValue: license.license.scheme)
 
         // The machine file's `license_id` and `policy_id` are required here: an
         // absent id is a payload error, never a pass. Naming the expectations

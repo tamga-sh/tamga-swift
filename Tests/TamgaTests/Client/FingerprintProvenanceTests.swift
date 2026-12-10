@@ -119,8 +119,8 @@ struct FingerprintProvenanceTests {
         let builder = SignedFileBuilder()
         let pem = builder.machineFile(spec)
         return try MachineFile.parse(pem).verifyWithClaims(
-            scheme: .ed25519Sign,
-            publicKey: builder.privateKey.publicKey.rawRepresentation,
+            scheme: .mlDsa87Sign,
+            publicKey: builder.privateKey.spki,
             licenseKey: SignedFileBuilder.licenseKey,
             fingerprint: spec.fingerprint,
             now: Self.now).machine

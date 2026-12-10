@@ -229,26 +229,26 @@ struct HardeningTests {
         }
     }
 
-    // MARK: offline proof v2
+    // MARK: offline proof v3
 
-    @Test("generateOfflineProof returns proof_v2 beside proof, and nil on an older server")
-    func proofV2Result() async throws {
+    @Test("generateOfflineProof returns the v3 proof, and ignores a stray proof_v2")
+    func proofV3Result() async throws {
         let performer = MockPerformer()
         await performer.enqueue(body: """
         {"data":{"id":"mach-1","type":"machines","attributes":{"fingerprint":"fp-1"}},\
-        "meta":{"proof":"v1x0.AAAA","proof_v2":"v2.aaa.bbb"}}
+        "meta":{"proof":"v3.aaa.bbb","proof_v2":"v2.aaa.bbb"}}
         """)
         await performer.enqueue(body: """
-        {"data":{"id":"mach-1","type":"machines","attributes":{"fingerprint":"fp-1"}},\
-        "meta":{"proof":"v1x0.AAAA"}}
+        {"data":{"id":"mach-1","type":"machines","attributes":{"fingerprint":"fp-1"}},"meta":{}}
         """)
         let client = TamgaClient.mocked(performer)
 
-        let newer = try await client.generateOfflineProof(machineId: "mach-1")
-        let older = try await client.generateOfflineProof(machineId: "mach-1")
+        let proof = try await client.generateOfflineProof(machineId: "mach-1")
+        let none = try await client.generateOfflineProof(machineId: "mach-1")
 
-        #expect(newer.proof == "v1x0.AAAA" && newer.proofV2 == "v2.aaa.bbb")
-        #expect(older.proofV2 == nil)
+        #expect(proof.proof == "v3.aaa.bbb")
+        #expect(proof.machine.id == "mach-1")
+        #expect(none.proof == nil)
     }
 }
 

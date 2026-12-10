@@ -315,19 +315,7 @@ public struct ActivationResult: Equatable, Sendable {
 public struct OfflineProofResult: Equatable, Sendable {
     /// The machine the proof was generated for.
     public let machine: Machine
-    /// The proof string, beginning with the `v1x0.` version prefix.
-    ///
-    /// Deprecated in favour of `proofV2`: a v1x0 proof carries no time and no
-    /// licence or product binding, so a captured proof verifies for as long as
-    /// the machine's fingerprint and dataset do.
+    /// `meta.proof`: a `v3.<payload>.<signature>` proof, or `nil` when the
+    /// response carried none. Verify it with `MachineProof.verifyV3`.
     public let proof: String?
-    /// `meta.proof_v2`, or `nil` when the server predates it. Verify it with
-    /// `MachineProof.verifyV2`.
-    public let proofV2: String?
-
-    init(machine: Machine, proof: String?, proofV2: String? = nil) {
-        self.machine = machine
-        self.proof = proof
-        self.proofV2 = proofV2
-    }
 }

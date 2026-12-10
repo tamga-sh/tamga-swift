@@ -1,7 +1,7 @@
 import Foundation
 
 /// Errors thrown by `Checkout/LicenseFile.swift`, `Checkout/MachineFile.swift`,
-/// and `Proof.swift`. Distinct from the (still-deferred) HTTP-facing
+/// and `ProofV3.swift`. Distinct from the (still-deferred) HTTP-facing
 /// `TamgaError` above -- these describe failures in parsing/verifying/
 /// decrypting an already-issued offline file or proof, not a live API call.
 public enum TamgaCheckoutError: Error, Equatable {
@@ -29,8 +29,8 @@ public enum TamgaCheckoutError: Error, Equatable {
     /// ended, or treats a forgery as a renewal prompt. The associated value is
     /// the `exp` claim, seconds since the Unix epoch.
     case expired(Int64)
-    /// `RSA_2048_JWT_RS256` (or any other scheme never implemented for a
-    /// given file type) was requested explicitly.
+    /// The licence declares a signing scheme other than `ML_DSA_87_SIGN` (or
+    /// unset) -- one this SDK cannot verify.
     case schemeNotSupported(String)
     /// Client-side mirror of the server's `422 TTL_INVALID` **on the checkout
     /// routes only** -- the artifact download's equivalent is spelled
@@ -76,10 +76,14 @@ public enum TamgaCheckoutError: Error, Equatable {
     case proofTooOld(issuedAt: Int64)
     /// `PROOF_NOT_YET_VALID`: the proof's `iat` is more than 60 seconds ahead.
     case proofNotYetValid(issuedAt: Int64)
-    /// `PROOF_MISMATCH`: a v2 proof's account, machine, fingerprint or dataset is
+    /// `PROOF_MISMATCH`: an offline proof's account, machine, fingerprint or dataset is
     /// not the expected one. The associated value names which. (A wrong licence
     /// or product stays `licenseMismatch` / `productMismatch`.)
     case proofMismatch(String)
+    /// A caller-supplied verification input is out of range: a negative or
+    /// absurdly large clock, or a negative proof `maxAge`. Refused rather than
+    /// clamped, because either would quietly widen what verifies.
+    case invalidArgument(String)
 }
 
 extension TamgaCheckoutError: LocalizedError {
@@ -129,6 +133,8 @@ extension TamgaCheckoutError: LocalizedError {
             return "PROOF_NOT_YET_VALID: issued at \(iat)."
         case .proofMismatch(let field):
             return "PROOF_MISMATCH: the offline proof is not for the expected \(field)."
+        case .invalidArgument(let message):
+            return message
         }
     }
 }

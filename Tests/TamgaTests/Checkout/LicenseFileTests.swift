@@ -8,27 +8,27 @@ import Testing
 struct LicenseFileTests {
     @Test("parse + verify succeeds for a valid plain (unencrypted) file")
     func verifySucceedsForValidPlainFile() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let json = CheckoutFixture.licensePayloadJSON()
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
-        #expect(try file.verify(publicKey: key.publicKey.rawRepresentation))
+        #expect(try file.verify(publicKey: key.spki))
     }
 
     @Test("verifyAndDecrypt decodes every License field -- timestamps and metadata included")
     func verifyAndDecryptDecodesFullLicenseFieldSet() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let json = CheckoutFixture.fullLicensePayloadJSON(key: "TAMGA-FULL-FIELDS")
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
         let license = try file.verifyAndDecrypt(
-            publicKey: key.publicKey.rawRepresentation, licenseKey: "TAMGA-FULL-FIELDS"
+            publicKey: key.spki, licenseKey: "TAMGA-FULL-FIELDS"
         )
 
         #expect(license.expiry != nil)
@@ -42,15 +42,15 @@ struct LicenseFileTests {
 
     @Test("verifyAndDecrypt returns the embedded License for a valid plain file")
     func verifyAndDecryptReturnsLicenseForPlainFile() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let json = CheckoutFixture.licensePayloadJSON(key: "TAMGA-ABC-123")
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
         let license = try file.verifyAndDecrypt(
-            publicKey: key.publicKey.rawRepresentation, licenseKey: "TAMGA-ABC-123"
+            publicKey: key.spki, licenseKey: "TAMGA-ABC-123"
         )
 
         #expect(license.id == "lic_123")
@@ -60,17 +60,17 @@ struct LicenseFileTests {
 
     @Test("verifyAndDecrypt returns the embedded License for a valid encrypted file")
     func verifyAndDecryptReturnsLicenseForEncryptedFile() throws {
-        let signingKey = Curve25519.Signing.PrivateKey()
+        let signingKey = TestMlDsaKey()
         let licenseKey = "TAMGA-ENCRYPTED-KEY"
         let aesKey = Hkdf.deriveLicenseFileKey(licenseKey: licenseKey)
         let json = CheckoutFixture.licensePayloadJSON(key: licenseKey)
         let enc = CheckoutFixture.encryptedEnc(json: json, key: aesKey)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: signingKey)
-        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ed25519+v2")
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: signingKey)
+        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
         let license = try file.verifyAndDecrypt(
-            publicKey: signingKey.publicKey.rawRepresentation, licenseKey: licenseKey
+            publicKey: signingKey.spki, licenseKey: licenseKey
         )
 
         #expect(license.key == licenseKey)
@@ -78,87 +78,92 @@ struct LicenseFileTests {
 
     @Test("verifyAndDecrypt throws decryptionFailed for the wrong license key on an encrypted file")
     func verifyAndDecryptThrowsForWrongLicenseKey() throws {
-        let signingKey = Curve25519.Signing.PrivateKey()
+        let signingKey = TestMlDsaKey()
         let aesKey = Hkdf.deriveLicenseFileKey(licenseKey: "REAL-KEY")
         let json = CheckoutFixture.licensePayloadJSON(key: "REAL-KEY")
         let enc = CheckoutFixture.encryptedEnc(json: json, key: aesKey)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: signingKey)
-        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ed25519+v2")
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: signingKey)
+        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
-        // Distinct from signatureVerificationFailed -- the Ed25519 signature
+        // Distinct from signatureVerificationFailed -- the ML-DSA-87 signature
         // over `enc` is genuinely valid here; only the AES-GCM decrypt step
         // (wrong key) fails. See TamgaCheckoutError.decryptionFailed's docs.
         let expectedMessage =
             "Encrypted license file failed to decrypt -- verify the license key (and fingerprint, for machine " +
             "files) are correct, or the file may be corrupted."
         #expect(throws: TamgaCheckoutError.decryptionFailed(expectedMessage)) {
-            _ = try file.verifyAndDecrypt(publicKey: signingKey.publicKey.rawRepresentation, licenseKey: "WRONG-KEY")
+            _ = try file.verifyAndDecrypt(publicKey: signingKey.spki, licenseKey: "WRONG-KEY")
         }
     }
 
-    /// CRITICAL regression: the Ed25519 signature must cover `enc`'s base64
+    /// CRITICAL regression: the signature must cover `enc`'s base64
     /// STRING bytes, not the decoded payload bytes. Confirm a signature
     /// computed over the DECODED bytes (the common implementation mistake)
     /// does NOT verify against this SDK's `verify`, which signs/verifies
     /// over the string form.
     @Test("verify fails when the signature was computed over enc's decoded bytes, not its base64 string bytes")
     func verifyFailsForSignatureOverDecodedBytes() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let json = CheckoutFixture.licensePayloadJSON()
         let enc = CheckoutFixture.plainEnc(json: json)
 
         // Deliberately sign the DECODED bytes (json) instead of enc's string bytes.
-        let wrongSignature = try key.signature(for: json)
+        let wrongSignature = key.sign(json, context: .licenseFile)
         let sig = wrongSignature.base64EncodedString()
-        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
-        let verified = try file.verify(publicKey: key.publicKey.rawRepresentation)
+        let verified = try file.verify(publicKey: key.spki)
         #expect(!verified)
     }
 
     @Test("verify returns false for a tampered enc payload")
     func verifyReturnsFalseForTamperedPayload() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let json = CheckoutFixture.licensePayloadJSON()
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapLicensePEM(enc: enc + "tampered", sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapLicensePEM(enc: enc + "tampered", sig: sig, alg: "base64+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
-        let verified = try file.verify(publicKey: key.publicKey.rawRepresentation)
+        let verified = try file.verify(publicKey: key.spki)
         #expect(!verified)
     }
 
     @Test("verify returns false for the wrong public key")
     func verifyReturnsFalseForWrongKey() throws {
-        let signingKey = Curve25519.Signing.PrivateKey()
-        let otherKey = Curve25519.Signing.PrivateKey()
+        let signingKey = TestMlDsaKey()
+        let otherKey = TestMlDsaKey()
         let json = CheckoutFixture.licensePayloadJSON()
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: signingKey)
-        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: signingKey)
+        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
-        let verified = try file.verify(publicKey: otherKey.publicKey.rawRepresentation)
+        let verified = try file.verify(publicKey: otherKey.spki)
         #expect(!verified)
     }
 
-    @Test("verify throws unsupportedAlgorithm for a non-ed25519 alg")
-    func verifyThrowsForNonEd25519Alg() throws {
-        let key = Curve25519.Signing.PrivateKey()
-        let pem = CheckoutFixture.wrapLicensePEM(enc: "AA==", sig: "AA==", alg: "base64+rsa")
-
-        let file = try LicenseFile.parse(pem)
-        #expect(throws: TamgaCheckoutError.self) {
-            _ = try file.verify(publicKey: key.publicKey.rawRepresentation)
+    @Test("verify throws unsupportedAlgorithm for any alg but the two ML-DSA-87 ones",
+          arguments: ["base64+rsa", "base64+ed25519+v2", "aes-256-gcm+ed25519+v2", "base64+ecdsa-p384+v2",
+                      "base64+ml-dsa-87+v2", "BASE64+ML-DSA-87", "base64+ml-dsa-65", ""])
+    func verifyThrowsForOtherAlg(alg: String) throws {
+        let key = TestMlDsaKey()
+        let enc = CheckoutFixture.plainEnc(json: CheckoutFixture.licensePayloadJSON())
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: key)
+        let file = try LicenseFile.parse(CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: alg))
+        do {
+            _ = try file.verify(publicKey: key.spki)
+            Issue.record("alg '\(alg)' must be refused")
+        } catch TamgaCheckoutError.unsupportedAlgorithm(let message) {
+            #expect(message.contains("'\(alg)'"))
         }
     }
 
     @Test("parse throws offlineFileFormat for a missing BEGIN marker")
     func parseThrowsForMissingBeginMarker() {
-        #expect(throws: TamgaCheckoutError.self) {
+        #expect(throws: TamgaCheckoutError.offlineFileFormat("Missing '-----BEGIN LICENSE FILE-----' marker.")) {
             _ = try LicenseFile.parse("not a pem file\n-----END LICENSE FILE-----")
         }
     }
@@ -190,7 +195,9 @@ struct LicenseFileTests {
         let begin = "-----BEGIN LICENSE FILE-----"
         let end = "-----END LICENSE FILE-----"
         let overlapping = begin + end.dropFirst(5)
-        #expect(throws: TamgaCheckoutError.self) {
+        #expect(throws: TamgaCheckoutError.offlineFileFormat(
+            "Body between '-----BEGIN LICENSE FILE-----' and '-----END LICENSE FILE-----' "
+                + "is malformed or too short.")) {
             _ = try LicenseFile.parse(overlapping)
         }
     }
@@ -198,7 +205,7 @@ struct LicenseFileTests {
     @Test("parse throws offlineFileFormat for malformed base64 body")
     func parseThrowsForMalformedBase64() {
         let pem = "-----BEGIN LICENSE FILE-----\nnot valid base64!!!\n-----END LICENSE FILE-----"
-        #expect(throws: TamgaCheckoutError.self) {
+        #expect(throws: TamgaCheckoutError.offlineFileFormat("License file body is not valid base64.")) {
             _ = try LicenseFile.parse(pem)
         }
     }
@@ -207,59 +214,62 @@ struct LicenseFileTests {
     func parseThrowsForMalformedCertificateJSON() {
         let body = Data("not a certificate".utf8).base64EncodedString()
         let pem = "-----BEGIN LICENSE FILE-----\n\(body)\n-----END LICENSE FILE-----"
-        #expect(throws: TamgaCheckoutError.self) {
+        #expect(throws: TamgaCheckoutError.offlineFileFormat(
+            "License file certificate JSON is malformed: unexpected value")) {
             _ = try LicenseFile.parse(pem)
         }
     }
 
     @Test("verify returns false for a malformed base64 signature")
     func verifyReturnsFalseForMalformedBase64Signature() throws {
-        let key = Curve25519.Signing.PrivateKey()
-        let pem = CheckoutFixture.wrapLicensePEM(enc: "AA==", sig: "not valid base64!!!", alg: "base64+ed25519+v2")
+        let key = TestMlDsaKey()
+        let pem = CheckoutFixture.wrapLicensePEM(enc: "AA==", sig: "not valid base64!!!", alg: "base64+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
-        #expect(try !file.verify(publicKey: key.publicKey.rawRepresentation))
+        #expect(try !file.verify(publicKey: key.spki))
     }
 
     @Test("verifyAndDecrypt throws offlineFileFormat when enc is not valid base64")
     func verifyAndDecryptThrowsForMalformedEncBase64() throws {
-        // Ed25519 signs arbitrary bytes regardless of whether they happen to
+        // ML-DSA-87 signs arbitrary bytes regardless of whether they happen to
         // be valid base64, so `verify()` succeeds here -- the malformed-base64
         // failure is specific to verifyAndDecrypt's own decode step.
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let enc = "not valid base64!!!"
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
-        #expect(throws: TamgaCheckoutError.self) {
-            _ = try file.verifyAndDecrypt(publicKey: key.publicKey.rawRepresentation, licenseKey: "unused")
+        #expect(throws: TamgaCheckoutError.offlineFileFormat("License file 'enc' is not valid base64.")) {
+            _ = try file.verifyAndDecrypt(publicKey: key.spki, licenseKey: "unused")
         }
     }
 
     @Test("verifyAndDecrypt throws offlineFileFormat for a decoded payload that's not valid resource JSON")
     func verifyAndDecryptThrowsForMalformedPayloadJSON() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let enc = Data("not resource json".utf8).base64EncodedString()
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
-        #expect(throws: TamgaCheckoutError.self) {
-            _ = try file.verifyAndDecrypt(publicKey: key.publicKey.rawRepresentation, licenseKey: "unused")
+        #expect(throws: TamgaCheckoutError.offlineFileFormat(
+            "License file payload JSON is malformed: unexpected value")) {
+            _ = try file.verifyAndDecrypt(publicKey: key.spki, licenseKey: "unused")
         }
     }
 
     @Test("verifyAndDecrypt throws offlineFileFormat for an encrypted payload shorter than nonce+tag")
     func verifyAndDecryptThrowsForShortEncryptedPayload() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let enc = Data([0x01, 0x02, 0x03]).base64EncodedString() // far shorter than 12+16 bytes
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ed25519+v2")
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ml-dsa-87")
 
         let file = try LicenseFile.parse(pem)
-        #expect(throws: TamgaCheckoutError.self) {
-            _ = try file.verifyAndDecrypt(publicKey: key.publicKey.rawRepresentation, licenseKey: "unused")
+        #expect(throws: TamgaCheckoutError.offlineFileFormat(
+            "Encrypted license file payload too short: expected at least 28 bytes, got 3.")) {
+            _ = try file.verifyAndDecrypt(publicKey: key.spki, licenseKey: "unused")
         }
     }
 }
