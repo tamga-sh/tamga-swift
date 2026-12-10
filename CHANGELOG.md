@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/tamga-sh/tamga-swift/compare/v1.7.0...v1.8.0) (2026-12-10)
+
+
+### Features
+
+* verify signatures with ML-DSA-87 under per-format FIPS 204 contexts ([8ae9d71](https://github.com/tamga-sh/tamga-swift/commit/8ae9d717173125147d51806f06c253f7c443505c))
+
 ## [1.7.0](https://github.com/tamga-sh/tamga-swift/compare/v1.6.0...v1.7.0) (2026-12-05)
 
 
