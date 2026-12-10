@@ -101,20 +101,28 @@ struct SigningKeysEndpointTests {
         #expect(keys.isEmpty)
     }
 
-    @Test("a fetched key with no status but a retired date counts as retired")
-    func missingStatusWithRetiredDateIsRetired() async throws {
+    /// Only a served `"active"` with no `retired` date is live; a missing
+    /// status is not assumed to be active.
+    @Test("a fetched key is live only with status \"active\" and no retired date", arguments: [
+        (#""status":"active""#, true),
+        (#""status":"active","retired":"2026-08-01T10:00:00Z""#, false),
+        (#""retired":"2026-08-01T10:00:00Z""#, false),
+        ("", false),
+        (#""status":"Active""#, false),
+        (#""status":"retired""#, false)
+    ])
+    func fetchedKeyLiveness(extra: String, isLive: Bool) async throws {
         let vectors = try MlDsaVectors.load()
+        let separator = extra.isEmpty ? "" : ","
         let performer = MockPerformer()
         await performer.enqueue(body: """
         {"data":[{"type":"signing-keys","id":"\(vectors.key.kid)","attributes":{
-          "algorithm":"ml_dsa_87","publicKey":"\(vectors.key.publicKeySpkiB64)",
-          "retired":"2026-08-01T10:00:00Z"}}]}
+          "algorithm":"ml_dsa_87","publicKey":"\(vectors.key.publicKeySpkiB64)"\(separator)\(extra)}}]}
         """)
         let keys = try await TamgaClient.mocked(performer).listSigningKeys()
 
-        #expect(keys.count == 1)
-        #expect(keys.first?.status == TamgaSigningKey.retiredStatus)
-        #expect(keys.first?.isRetired == true)
+        #expect(keys.count == 1, "files and proofs still get every key")
+        #expect(keys.first?.isLive == isLive, "\(extra)")
     }
 
     /// Every attribute is optional in the wire struct, so one unexpected

@@ -217,6 +217,20 @@ struct ResponseSigningTests {
                            step: "signature", "retired key")
     }
 
+    /// The live check is an allowlist: a key with no status, or a status
+    /// other than exactly "active", never verifies a reply.
+    @Test("a key whose status is not exactly active never verifies a signed reply",
+          arguments: ["", "Active", "unknown"])
+    func nonLiveStatusIsSkipped(status: String) async throws {
+        let vectors = try ResponseSignatureVectors.load()
+        let testCase = try #require(vectors.cases.first { $0.name == "valid_validate_key_with_body" })
+        let key = TamgaSigningKey(kid: vectors.kid, publicKey: vectors.publicKeyB64, status: status)
+        Self.expectInvalid(try await Self.send(testCase, signingKeys: [key]),
+                           step: "signature", status.debugDescription)
+        let live = TamgaSigningKey(kid: vectors.kid, publicKey: vectors.publicKeyB64)
+        #expect(try await Self.send(testCase, signingKeys: [live]).error == nil)
+    }
+
     @Test("a signature that is not exactly 4627 bytes fails at the signature step",
           arguments: [64, 4626, 4628])
     func wrongSignatureLength(length: Int) async throws {

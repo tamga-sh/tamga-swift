@@ -146,7 +146,24 @@ struct SigningKeyTests {
             kid: "k", algorithm: TamgaSigningKey.mlDsa87Algorithm, publicKey: spki,
             status: TamgaSigningKey.activeStatus, created: nil, retired: Date(timeIntervalSince1970: 0))
         #expect(dated.isRetired)
-        #expect(!TamgaSigningKey.mlDsa87(publicKey: spki).isRetired)
+        #expect(!dated.isLive)
         #expect(TamgaSigningKey.mlDsa87(publicKey: spki, status: TamgaSigningKey.retiredStatus).isRetired)
+    }
+
+    /// An allowlist: only exactly "active" with no retired date is live.
+    @Test("only status exactly \"active\" with no retired date is live", arguments: [
+        ("active", true), ("retired", false), ("", false), ("Active", false), ("ACTIVE", false),
+        (" active", false), ("suspended", false)
+    ])
+    func liveIsAnAllowlist(status: String, isLive: Bool) {
+        let key = TamgaSigningKey.mlDsa87(publicKey: TestMlDsaKey().spkiBase64, status: status)
+        #expect(key.isLive == isLive, "\(status.debugDescription)")
+        #expect(key.isRetired == !isLive)
+    }
+
+    @Test("a pinned key built with the default status is live")
+    func pinnedKeyIsLive() {
+        #expect(TamgaSigningKey.mlDsa87(publicKey: TestMlDsaKey().spkiBase64).isLive)
+        #expect(TamgaSigningKey(kid: "k", publicKey: TestMlDsaKey().spkiBase64).isLive)
     }
 }
