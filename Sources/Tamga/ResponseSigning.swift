@@ -228,16 +228,16 @@ enum ResponseSignatureVerifier {
         Range(match.range(at: index), in: text).map { String(text[$0]) }
     }
 
-    /// Only the key whose SPKI hashes to the reply's `keyid`, and never a
-    /// retired one: a reply is live, so the server signs it with its active
-    /// key. Trying every key, or a retired one, would let a reply signed with a
+    /// Only the key whose SPKI hashes to the reply's `keyid`, and only a live
+    /// one (`isLive`: status exactly `active`, no `retired` date): a reply is
+    /// live, so the server signs it with its active key. Trying every key, or a retired one, would let a reply signed with a
     /// retired or leaked key that is still in the set pass, and since the skew
     /// check does not consult the local clock it would pass forever. Files and
     /// proofs, which outlive a rotation, still verify under retired keys.
     private static func verified(
         _ message: Data, signature: Data, keyId: String, keys: [TamgaSigningKey]
     ) -> Bool {
-        keys.filter { $0.isUsableMlDsa87 && !$0.isRetired && $0.computedKeyId == keyId }
+        keys.filter { $0.isUsableMlDsa87 && $0.isLive && $0.computedKeyId == keyId }
             .contains { key in
                 key.publicKeyBytes.map {
                     MlDsa87.verify(publicKeySPKI: $0, message: message, signature: signature,

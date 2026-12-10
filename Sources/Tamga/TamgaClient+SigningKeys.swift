@@ -93,8 +93,9 @@ extension TamgaSigningKey {
             // kept for display and never used to verify anything.
             algorithm: attrs?.algorithm ?? "",
             publicKey: publicKey,
-            status: attrs?.status
-                ?? (attrs?.retired == nil ? TamgaSigningKey.activeStatus : TamgaSigningKey.retiredStatus),
+            // A missing status stays empty, which is not live: only a served
+            // "active" makes a fetched key usable for signed replies.
+            status: attrs?.status ?? "",
             created: attrs?.created,
             retired: attrs?.retired
         )

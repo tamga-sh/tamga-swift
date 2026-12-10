@@ -56,7 +56,8 @@ public struct TamgaSigningKey: Equatable, Sendable {
     /// `CodingKeys`, but do not generalise the casing to its neighbours.
     public let publicKey: String
 
-    /// `active` or `retired` (`activeStatus` / `retiredStatus`).
+    /// `active` or `retired` (`activeStatus` / `retiredStatus`), or empty when
+    /// the server sent none. Only exactly `active` makes a key live.
     ///
     /// Deliberately a `String` and not an enum. The column's `CHECK` admits
     /// exactly those two today, but this fleet has been bitten by closed enums
@@ -156,10 +157,16 @@ public struct TamgaSigningKey: Equatable, Sendable {
             && publicKeyBytes.flatMap(MlDsa87.rawPublicKey(fromSPKI:)) != nil
     }
 
-    /// Whether this key is retired -- verification only, no longer signing.
-    /// A `retired` date counts even when `status` says otherwise, so a reply
-    /// is never checked against a key the server has dated as retired.
-    public var isRetired: Bool { status == Self.retiredStatus || retired != nil }
+    /// Whether this key may still be signing: `status` is exactly `active` and
+    /// there is no `retired` date. An allowlist, so a missing, unknown or
+    /// differently cased status is not live. Signed validation replies verify
+    /// only under a live key; files and proofs accept every key in the set.
+    /// A pinned key built with the default status is live.
+    public var isLive: Bool { status == Self.activeStatus && retired == nil }
+
+    /// Whether this key is not live (see `isLive`) -- verification only, no
+    /// longer signing.
+    public var isRetired: Bool { !isLive }
 }
 
 /// Failures of the key-set entry points: the key-set overloads of
