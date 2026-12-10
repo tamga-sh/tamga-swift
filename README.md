@@ -981,6 +981,10 @@ This release follows it with no compatibility mode:
   duplicate member names, no `NaN`/`Infinity`, no number outside the double range), or verification
   throws `.offlineFileFormat`. A clock outside 0 … 253402300799 or a negative proof `maxAge` throws
   the new `TamgaCheckoutError.invalidArgument`; only `.unlimited` turns the proof age check off.
+- **Empty credentials bind nothing, so they are refused.** A plain licence file verified with an
+  empty licence key throws `.licenseKeyMismatch`, and a plain machine file with an empty
+  fingerprint throws `.fingerprintMismatch`, on every entry point. A signing key with a `retired`
+  date counts as retired even when `status` is missing or says otherwise.
 
 ## Documentation
 

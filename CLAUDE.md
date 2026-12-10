@@ -449,6 +449,12 @@ specification covers the full set, including analytics/EE items that don't touch
   any decoder; do not swap it for `JSONSerialization`, which keeps the last duplicate on Linux.
   `OfflineChecks.validateClock` bounds `now` to 0 … `latestClock` so `now ± skew` cannot overflow,
   and a negative `maxAge` is `.invalidArgument`; only `.unlimited` disables the proof age check.
+  Numbers are judged over their bytes (decimal magnitude; `Double` only at 10^308), and strings
+  are built with `String(validating:as:)`, which keeps a leading U+FEFF.
+- **Empty credentials are mismatches.** An empty licence key on a plain `.lic` or an empty
+  fingerprint on a plain `.machine` must throw the mismatch error, never skip the compare
+  (`LicenseFile.verifiedPayload`, `MachineFile+Binding.swift`). `isRetired` is true for a
+  `retired` date as well as `status == "retired"`.
 - **Offline license files are ML-DSA-87 only.** `alg` must be `base64+ml-dsa-87` or
   `aes-256-gcm+ml-dsa-87`, the payload must carry signed `meta` claims (`iat`/`exp`/`jti`/`kid`),
   and `exp` is enforced with a 60-second clock-skew tolerance
