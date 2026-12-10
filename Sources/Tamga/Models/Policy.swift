@@ -1,30 +1,52 @@
 import Foundation
 
-/// `Policy.swift`
+/// The signing scheme recorded on a policy or licence.
 ///
-/// The key/checkout signing algorithm configured on a license's policy.
-/// `.none` means the policy has no scheme set -- a legacy plain key string,
-/// unsigned.
-public enum LicenseScheme: String, Equatable, Sendable {
-    /// No scheme configured -- legacy plain key string, unsigned.
-    case none = ""
-    /// Wire value `ED25519_SIGN`. Also the sole scheme used for license
-    /// checkout (`Checkout/LicenseFile.swift`), independent of this field.
-    case ed25519Sign = "ED25519_SIGN"
-    /// Wire value `RSA_2048_PKCS1_SIGN`.
-    case rsa2048Pkcs1Sign = "RSA_2048_PKCS1_SIGN"
-    /// Wire value `RSA_2048_PKCS1_PSS_SIGN`.
-    case rsa2048Pkcs1PssSign = "RSA_2048_PKCS1_PSS_SIGN"
-    /// Wire value `ECDSA_P256_SIGN`.
-    case ecdsaP256Sign = "ECDSA_P256_SIGN"
-    /// Wire value `RSA_2048_JWT_RS256`. Explicitly rejected server-side for
-    /// machine files (`422 SCHEME_NOT_SUPPORTED`) -- `MachineFile` must throw
-    /// rather than attempt JWT/RS256 verification.
-    case rsa2048JwtRs256 = "RSA_2048_JWT_RS256"
+/// ML-DSA-87 is the only scheme the server produces and accepts, so a `null`
+/// scheme and `ML_DSA_87_SIGN` mean the same thing. Anything else
+/// (`ED25519_SIGN`, `ECDSA_P256_SIGN`, `ECDSA_P384_SIGN`, `RSA_2048_*`, a value a
+/// newer server invents) is kept verbatim as `.unknown`, so reading a policy or
+/// licence never throws and never mistakes an unrecognised scheme for the unset
+/// one. Offline verification refuses `.unknown` with
+/// `TamgaCheckoutError.schemeNotSupported`.
+public enum LicenseScheme: RawRepresentable, Hashable, Sendable {
+    /// No scheme set; the server treats it as `ML_DSA_87_SIGN`.
+    case none
+    /// Wire value `ML_DSA_87_SIGN`.
+    case mlDsa87Sign
+    /// Any other wire value, unmodified. Never produced for an empty string.
+    case unknown(String)
 
-    /// An empty string or missing value maps to `.none` (legacy unsigned key).
+    /// Wire value for `.mlDsa87Sign`.
+    public static let mlDsa87SignWireValue = "ML_DSA_87_SIGN"
+
+    /// Always succeeds: an unrecognised string becomes `.unknown`.
+    public init?(rawValue: String) { self.init(wireValue: rawValue) }
+
+    /// A missing or empty value is `.none`; an unrecognised one is `.unknown`.
     public init(wireValue: String?) {
-        self = LicenseScheme(rawValue: wireValue ?? "") ?? .none
+        switch wireValue ?? "" {
+        case "":
+            self = .none
+        case Self.mlDsa87SignWireValue:
+            self = .mlDsa87Sign
+        case let other:
+            self = .unknown(other)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .none: return ""
+        case .mlDsa87Sign: return Self.mlDsa87SignWireValue
+        case .unknown(let value): return value
+        }
+    }
+
+    /// Whether offline verification can proceed for this scheme.
+    var isSupported: Bool {
+        if case .unknown = self { return false }
+        return true
     }
 }
 

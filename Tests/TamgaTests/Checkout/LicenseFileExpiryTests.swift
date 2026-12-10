@@ -1,35 +1,33 @@
-import Crypto
 import Foundation
 import Testing
 
 @testable import Tamga
 
-/// Format v2: the expiry lives inside the signature.
+/// The expiry lives inside the signature.
 ///
-/// In v1 the `ttl` a caller asked for lived only in the JSON:API envelope
-/// around the certificate, never inside the signed bytes. A 24-hour trial file
-/// was therefore cryptographically valid forever: the client is the attacker,
-/// so any check built on the envelope is bypassed by keeping -- or
-/// redistributing -- the raw certificate string.
-@Suite("LicenseFile format v2")
-struct LicenseFileV2Tests {
+/// A `ttl` that lived only in the JSON:API envelope around the certificate
+/// would make a 24-hour trial file cryptographically valid forever: the client
+/// is the attacker, so any check built on the envelope is bypassed by keeping
+/// -- or redistributing -- the raw certificate string.
+@Suite("LicenseFile signed expiry")
+struct LicenseFileExpiryTests {
     private static let exp: Int64 = 1_767_229_200
 
-    private func pem(exp: Int64?, key: Curve25519.Signing.PrivateKey) -> String {
+    private func pem(exp: Int64?, key: TestMlDsaKey) -> String {
         let json = CheckoutFixture.licensePayloadJSON(exp: exp)
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        return CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: key)
+        return CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
     }
 
     @Test("an expired file is refused even though its signature is valid")
     func expiredFileIsRefused() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let file = try LicenseFile.parse(pem(exp: Self.exp, key: key))
 
         #expect(throws: TamgaCheckoutError.expired(Self.exp)) {
             _ = try file.verifyWithClaims(
-                publicKey: key.publicKey.rawRepresentation,
+                publicKey: key.spki,
                 licenseKey: "TEST-LICENSE-KEY",
                 now: Self.exp + 3600
             )
@@ -38,11 +36,11 @@ struct LicenseFileV2Tests {
 
     @Test("a file within its ttl verifies and exposes its claims")
     func fileWithinTtlVerifies() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let file = try LicenseFile.parse(pem(exp: Self.exp, key: key))
 
         let (_, claims) = try file.verifyWithClaims(
-            publicKey: key.publicKey.rawRepresentation,
+            publicKey: key.spki,
             licenseKey: "TEST-LICENSE-KEY",
             now: Self.exp - 3600
         )
@@ -55,13 +53,13 @@ struct LicenseFileV2Tests {
     func fileWithoutExpNeverExpires() throws {
         // Checkout without a `ttl` produces no `exp`. That must read as
         // perpetual, not as "expired at the epoch".
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let file = try LicenseFile.parse(pem(exp: nil, key: key))
 
         let (_, claims) = try file.verifyWithClaims(
-            publicKey: key.publicKey.rawRepresentation,
+            publicKey: key.spki,
             licenseKey: "TEST-LICENSE-KEY",
-            now: Int64.max / 2
+            now: OfflineChecks.latestClock
         )
         #expect(claims.exp == nil)
     }
@@ -70,9 +68,9 @@ struct LicenseFileV2Tests {
     func clockSkewToleranceIsSmall() throws {
         // A generous allowance would just be a free extension on every expired
         // file, since the clock belongs to the attacker.
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let file = try LicenseFile.parse(pem(exp: Self.exp, key: key))
-        let publicKey = key.publicKey.rawRepresentation
+        let publicKey = key.spki
 
         _ = try file.verifyWithClaims(
             publicKey: publicKey, licenseKey: "TEST-LICENSE-KEY", now: Self.exp + 30
@@ -85,19 +83,22 @@ struct LicenseFileV2Tests {
         }
     }
 
-    @Test("a v1 alg string is refused outright")
-    func v1AlgIsRefused() throws {
-        // Accepting both formats would hand back the permanent-file problem:
-        // any certificate issued before v2 could be kept and reused forever.
-        let key = Curve25519.Signing.PrivateKey()
+    @Test("a pre-ML-DSA alg string is refused outright, even over a valid ML-DSA signature")
+    func legacyAlgIsRefused() throws {
+        // `alg` is unsigned: accepting an old value would let anyone relabel a
+        // file and reach a code path this SDK no longer has.
+        let key = TestMlDsaKey()
         let json = CheckoutFixture.licensePayloadJSON()
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: key)
         let v1 = CheckoutFixture.wrapLicensePEM(enc: enc, sig: sig, alg: "base64+ed25519")
 
         let file = try LicenseFile.parse(v1)
-        #expect(throws: (any Error).self) {
-            _ = try file.verify(publicKey: key.publicKey.rawRepresentation)
+        #expect(throws: TamgaCheckoutError.unsupportedAlgorithm(
+            "Unsupported license file algorithm: 'base64+ed25519'. Only 'base64+ml-dsa-87' and "
+                + "'aes-256-gcm+ml-dsa-87' are accepted; any other algorithm comes from a server that "
+                + "predates ML-DSA-87 signing.")) {
+            _ = try file.verify(publicKey: key.spki)
         }
     }
 }

@@ -7,6 +7,10 @@ import Testing
 import FoundationNetworking
 #endif
 
+/// The value of the deprecated `NSURLErrorFailingURLStringErrorKey`, which
+/// URLSession still sets.
+private let failingURLStringKey = "NSErrorFailingURLStringKey"
+
 /// A transport that fails the way URLSession does: with an error whose
 /// `userInfo` names the failing URL, query string included.
 private struct FailingPerformer: HTTPRequestPerforming {
@@ -14,7 +18,7 @@ private struct FailingPerformer: HTTPRequestPerforming {
         var info: [String: Any] = [NSLocalizedDescriptionKey: "could not connect"]
         if let url = request.url {
             info[NSURLErrorFailingURLErrorKey] = url
-            info[NSURLErrorFailingURLStringErrorKey] = url.absoluteString
+            info[failingURLStringKey] = url.absoluteString
             let inner = NSError(
                 domain: NSPOSIXErrorDomain, code: 61,
                 userInfo: [NSURLErrorFailingURLErrorKey: url])
@@ -102,7 +106,7 @@ struct SecretRedactionTests {
         let url = try #require(URL(string: "https://x.test/p?token=\(Self.secret)"))
         let nested = NSError(domain: "inner", code: 7, userInfo: [NSURLErrorFailingURLErrorKey: url])
         let outer = NSError(domain: "outer", code: 9, userInfo: [
-            NSUnderlyingErrorKey: nested, NSURLErrorFailingURLStringErrorKey: url.absoluteString,
+            NSUnderlyingErrorKey: nested, failingURLStringKey: url.absoluteString,
             NSLocalizedDescriptionKey: "failed for \(url.absoluteString)"
         ])
 

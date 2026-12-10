@@ -1,9 +1,8 @@
-import Crypto
 import Foundation
 
 @testable import Tamga
 
-/// Builds Ed25519-signed `.lic` / `.machine` files with every signed field a
+/// Builds ML-DSA-87-signed `.lic` / `.machine` files with every signed field a
 /// test might need to vary. For structural and negative cases only: the
 /// server-issued fixtures remain the authority on the wire format.
 struct SignedFileBuilder {
@@ -11,11 +10,9 @@ struct SignedFileBuilder {
     static let licenseKey = "LIC-KEY-1"
     static let fingerprint = "fp-abc123"
 
-    let privateKey = Curve25519.Signing.PrivateKey()
+    let privateKey = TestMlDsaKey()
 
-    var signingKey: TamgaSigningKey {
-        .ed25519(publicKey: privateKey.publicKey.rawRepresentation.base64EncodedString())
-    }
+    var signingKey: TamgaSigningKey { privateKey.signingKey }
 
     struct License {
         var id = CheckoutFixture.licenseId
@@ -25,7 +22,7 @@ struct SignedFileBuilder {
         var suspended = false
         var expiry: String?
         var entitlements: [String]?
-        var scheme = "ED25519_SIGN"
+        var scheme = "ML_DSA_87_SIGN"
         var iat = SignedFileBuilder.issuedAt
         var exp: Int64?
         var encrypted = false
@@ -68,9 +65,9 @@ struct SignedFileBuilder {
             ? CheckoutFixture.encryptedEnc(
                 json: json, key: Hkdf.deriveLicenseFileKey(licenseKey: Self.licenseKey))
             : CheckoutFixture.plainEnc(json: json)
-        let alg = spec.encrypted ? "aes-256-gcm+ed25519+v2" : "base64+ed25519+v2"
+        let alg = spec.encrypted ? "aes-256-gcm+ml-dsa-87" : "base64+ml-dsa-87"
         return CheckoutFixture.wrapLicensePEM(
-            enc: enc, sig: CheckoutFixture.ed25519Sign(enc: enc, privateKey: privateKey), alg: alg)
+            enc: enc, sig: CheckoutFixture.licenseSign(enc: enc, privateKey: privateKey), alg: alg)
     }
 
     func machineJSON(_ spec: Machine) -> Data {
@@ -92,8 +89,8 @@ struct SignedFileBuilder {
                 key: Hkdf.deriveMachineFileKey(
                     licenseKey: Self.licenseKey, fingerprint: spec.fingerprint))
             : CheckoutFixture.plainEnc(json: json)
-        let alg = spec.encrypted ? "aes-256-gcm+ed25519+v2" : "base64+ed25519+v2"
+        let alg = spec.encrypted ? "aes-256-gcm+ml-dsa-87" : "base64+ml-dsa-87"
         return CheckoutFixture.wrapMachinePEM(
-            enc: enc, sig: CheckoutFixture.ed25519Sign(enc: enc, privateKey: privateKey), alg: alg)
+            enc: enc, sig: CheckoutFixture.machineSign(enc: enc, privateKey: privateKey), alg: alg)
     }
 }

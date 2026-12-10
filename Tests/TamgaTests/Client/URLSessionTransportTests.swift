@@ -141,9 +141,10 @@ struct URLSessionTransportTests {
     }
 }
 
-/// Signed replies carry no content-coding, so the digest is over exactly the bytes
-/// received. These run against a real socket because only the real `URLSession`
-/// decides whether a body is decompressed before the SDK hashes it.
+/// The signature of a signed reply travels inside the body, so a content-coded
+/// reply verifies once `URLSession` has decoded it. These run against a real
+/// socket because only the real `URLSession` decides whether a body is
+/// decompressed before the SDK reads it.
 @Suite("Content-coding on signed replies")
 struct ContentCodingTests {
     private func response(headers: [String: String], body: Data) -> Data {
@@ -153,8 +154,8 @@ struct ContentCodingTests {
         return Data(head.utf8) + body
     }
 
-    @Test("a signed request asks for the identity coding on the wire")
-    func signedRequestSendsAcceptEncodingIdentity() async throws {
+    @Test("a signed request leaves the coding to URLSession instead of forcing identity")
+    func signedRequestDoesNotForceIdentity() async throws {
         let server = try #require(LoopbackServer(behaviour: .rawResponse(
             response(headers: ["Content-Type": "application/json"], body: Data("{}".utf8)))))
         defer { server.stop() }
@@ -165,29 +166,20 @@ struct ContentCodingTests {
         _ = try? await client.quickValidate("lic-1")
 
         let request = server.receivedRequest.lowercased()
-        #expect(request.contains("accept-encoding: identity"), "\(request)")
-        #expect(!request.contains("gzip"), "no compressed coding may be offered: \(request)")
+        #expect(request.contains("tamga-accept-signature: algorithm=\"ml-dsa-87\""), "\(request)")
+        #expect(!request.contains("accept-encoding: identity"), "\(request)")
     }
 
-    /// gzip of the `valid_quick_validate_no_body_flat_reply` vector's body, so the
-    /// vector's own signature headers are valid for the decompressed bytes.
-    private static let gzipVectorBody = Data(hex:
-        "1f8b0800000000000213ab562a2956b25232323032d53534d43536083130b002233d03038328251d"
-        + "a5b2c49ccc1425ab92a2d2541da594d492c4cc1ca086cc620588848e52727e4a2a5024ccd1c7d345"
-        + "a9160096d90b5051000000")
-
-    /// Runs the vector's quick-validate reply through the real `URLSession` path,
-    /// optionally content-coded, and returns the outcome.
+    /// Runs the vector's quick-validate envelope through the real `URLSession`
+    /// path, optionally gzip-coded, and returns the outcome.
     private func quickValidate(coded: Bool) async throws -> Result<ValidationMeta, TamgaError> {
-        let vectors = try VectorFixture.decode(ResponseSignatureVectors.self, "response-signature")
+        let vectors = try ResponseSignatureVectors.load()
         let testCase = try #require(vectors.cases.first { $0.name == "valid_quick_validate_no_body_flat_reply" })
-        var headers = testCase.response.headers.merging(["Content-Type": "application/json"]) { first, _ in first }
-        let body: Data
+        var headers = ["Content-Type": "application/json"]
+        var body = Data(testCase.response.envelope.utf8)
         if coded {
             headers["Content-Encoding"] = "gzip"
-            body = Self.gzipVectorBody
-        } else {
-            body = Data(testCase.response.body.utf8)
+            body = StoredGzip.encode(body)
         }
         let server = try #require(LoopbackServer(behaviour: .rawResponse(response(headers: headers, body: body))))
         defer { server.stop() }
@@ -196,7 +188,7 @@ struct ContentCodingTests {
             accountId: testCase.accountId, auth: .licenseKey("k"), host: server.baseURL,
             performer: URLSessionTransport(configuration: .ephemeral, maxResponseBytes: 1_000_000),
             responseSigning: ResponseSigning(
-                keySet: [.ed25519(publicKey: vectors.publicKeyB64)], require: true),
+                keySet: [.mlDsa87(publicKey: vectors.publicKeyB64)], require: true),
             nonceGenerator: { nonce })
         do {
             return .success(try await client.quickValidate("01936f3e-0000-7000-8000-00000000b001"))
@@ -205,35 +197,52 @@ struct ContentCodingTests {
         }
     }
 
-    @Test("control: the vector's identity-coded reply verifies over a real socket")
+    @Test("the vector's uncoded envelope verifies over a real socket")
     func identityReplyVerifies() async throws {
-        guard case .success(let meta) = try await quickValidate(coded: false) else {
-            Issue.record("the uncoded vector reply must verify")
-            return
-        }
+        let meta = try await quickValidate(coded: false).get()
         #expect(meta.valid)
     }
 
-    @Test("a content-coded reply is refused even though URLSession decodes it to bytes the signature covers")
-    func contentCodedReplyIsRefused() async throws {
-        guard case .failure(let error) = try await quickValidate(coded: true),
-              case .responseSignatureInvalid(let reason) = error else {
-            Issue.record("a gzip-coded signed reply must be RESPONSE_SIGNATURE_INVALID")
-            return
-        }
-        #expect(reason.contains("content-coding"))
+    @Test("a gzip-coded envelope verifies too")
+    func contentCodedReplyVerifies() async throws {
+        let meta = try await quickValidate(coded: true).get()
+        #expect(meta.valid)
     }
 }
 
-private extension Data {
-    init(hex: String) {
-        var bytes: [UInt8] = []
-        var index = hex.startIndex
-        while index < hex.endIndex {
-            let next = hex.index(index, offsetBy: 2)
-            bytes.append(UInt8(hex[index..<next], radix: 16) ?? 0)
-            index = next
+/// A gzip member made of stored (uncompressed) deflate blocks: enough to make a
+/// real `Content-Encoding: gzip` body without a compression library.
+enum StoredGzip {
+    static func encode(_ data: Data) -> Data {
+        var out = Data([0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xFF])
+        let bytes = [UInt8](data)
+        var offset = 0
+        repeat {
+            let length = min(65_535, bytes.count - offset)
+            let isFinal = offset + length == bytes.count
+            out.append(isFinal ? 0x01 : 0x00)
+            out.append(contentsOf: littleEndian(UInt16(length)))
+            out.append(contentsOf: littleEndian(~UInt16(length)))
+            out.append(contentsOf: bytes[offset..<(offset + length)])
+            offset += length
+        } while offset < bytes.count
+        out.append(contentsOf: littleEndian(crc32(bytes)))
+        out.append(contentsOf: littleEndian(UInt32(truncatingIfNeeded: bytes.count)))
+        return out
+    }
+
+    private static func littleEndian<T: FixedWidthInteger>(_ value: T) -> [UInt8] {
+        withUnsafeBytes(of: value.littleEndian, Array.init)
+    }
+
+    private static func crc32(_ bytes: [UInt8]) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc >> 1) ^ (0xEDB8_8320 & (0 &- (crc & 1)))
+            }
         }
-        self.init(bytes)
+        return ~crc
     }
 }

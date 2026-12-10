@@ -37,24 +37,25 @@ extension TamgaClient {
     /// `getLicensePolicy(_:)`.
     ///
     /// That is not fatal to key rotation, because a key set must not arrive over
-    /// the wire at the app: build `TamgaSigningKey.ed25519(publicKey:)` values
+    /// the wire at the app: build `TamgaSigningKey.mlDsa87(publicKey:)` values
     /// from keys compiled into the build -- obtained, if you like, by a build
     /// step or a server of your own using an admin token -- and pass those to
     /// `LicenseFile.verifyWithClaims(signingKeys:licenseKey:now:)`. An offline
     /// verifier that only works while it has a network is not offline.
     ///
-    /// **An empty result is normal, not an error.** `account_signing_keys` is
-    /// written only by `rotate_ed25519`, which backfills the account's current
-    /// key on its way through (`signing_keys.rs:113-`), so an account that has
-    /// never rotated has no rows and this returns `[]`. Pin the account's
-    /// published key rather than treating an empty set as a failure.
+    /// Every account publishes its active key from creation, so the set is
+    /// never empty on a current server. `algorithm` is `ml_dsa_87` and
+    /// `publicKey` the standard base64 of the 2614-byte ML-DSA-87 SPKI DER.
     ///
-    /// `algorithm` is `ed25519` on every row today: the table's `CHECK` also
-    /// admits `rsa2048` and `ecdsa_p256`, but nothing writes them.
+    /// Each entry's `kid` is computed from its SPKI (the first 8 bytes of
+    /// SHA-384, lower-case hex), and an entry whose served `id` differs is
+    /// dropped, as is one whose key is not an ML-DSA-87 SPKI -- including keys
+    /// the account held before the server moved to ML-DSA-87, which verify
+    /// nothing.
     public func listSigningKeys() async throws -> [TamgaSigningKey] {
         let data = try await transport.getJSON(["signing-keys"])
         let envelope = try Self.decode(ListEnvelope<SigningKeyAttributes>.self, from: data)
-        return envelope.data.map(TamgaSigningKey.fromResource)
+        return envelope.data.compactMap(TamgaSigningKey.fromResource)
     }
 }
 
@@ -78,15 +79,20 @@ struct SigningKeyAttributes: Decodable {
 }
 
 extension TamgaSigningKey {
-    /// The resource `id` is the `kid` -- `SigningKeyResource` sets
-    /// `id: k.kid` (`accounts/serializer.rs:119-122`), which is why an offline
-    /// file's claim can be matched straight against it.
-    static func fromResource(_ resource: JSONAPIResource<SigningKeyAttributes>) -> TamgaSigningKey {
+    /// The key, or `nil` when the served `id` is not the kid computed from the
+    /// served SPKI (`SigningKeyResource` sets `id: k.kid`, so on a genuine
+    /// server the two always agree).
+    static func fromResource(_ resource: JSONAPIResource<SigningKeyAttributes>) -> TamgaSigningKey? {
         let attrs = resource.attributes
+        guard let publicKey = attrs?.publicKey,
+              let computed = TamgaSigningKey.keyId(forPublicKey: publicKey),
+              computed == resource.id else { return nil }
         return TamgaSigningKey(
-            kid: resource.id,
-            algorithm: attrs?.algorithm ?? TamgaSigningKey.ed25519Algorithm,
-            publicKey: attrs?.publicKey ?? "",
+            kid: computed,
+            // A missing algorithm is not assumed to be ML-DSA-87: such a key is
+            // kept for display and never used to verify anything.
+            algorithm: attrs?.algorithm ?? "",
+            publicKey: publicKey,
             status: attrs?.status ?? TamgaSigningKey.activeStatus,
             created: attrs?.created,
             retired: attrs?.retired

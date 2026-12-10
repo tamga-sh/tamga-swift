@@ -20,14 +20,14 @@ import Testing
 struct MachineFileClaimsTests {
     @Test("verifyWithClaims returns the signed iat/jti/kid alongside the machine")
     func verifyWithClaimsReturnsTheSignedClaims() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let json = CheckoutFixture.machinePayloadJSON()
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         let result = try MachineFile.parse(pem).verifyWithClaims(
-            scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
+            scheme: .mlDsa87Sign, publicKey: key.spki,
             licenseKey: "unused", fingerprint: "fp-abc123",
             now: CheckoutFixture.machineFixtureIat
         )
@@ -45,16 +45,16 @@ struct MachineFileClaimsTests {
     /// mistaken for a malformed file.
     @Test("a file with no exp claim verifies at any clock")
     func fileWithoutExpNeverExpires() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let json = CheckoutFixture.machinePayloadJSON()
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
         let file = try MachineFile.parse(pem)
 
         for now in [CheckoutFixture.machineFixtureIat, CheckoutFixture.machineFixtureIat + 10_000_000_000] {
             let result = try file.verifyWithClaims(
-                scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
+                scheme: .mlDsa87Sign, publicKey: key.spki,
                 licenseKey: "unused", fingerprint: "fp-abc123", now: now
             )
             #expect(result.claims.exp == nil)
@@ -63,17 +63,17 @@ struct MachineFileClaimsTests {
 
     @Test("a past exp is enforced, with the same 60s tolerance the license-file path uses")
     func expiryIsEnforcedWithTheSharedTolerance() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let exp = CheckoutFixture.machineFixtureIat + 3600
         let json = CheckoutFixture.machinePayloadJSON(exp: exp)
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
         let file = try MachineFile.parse(pem)
 
         func verify(at now: Int64) throws -> Machine {
             try file.verifyWithClaims(
-                scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
+                scheme: .mlDsa87Sign, publicKey: key.spki,
                 licenseKey: "unused", fingerprint: "fp-abc123", now: now
             ).machine
         }
@@ -93,15 +93,16 @@ struct MachineFileClaimsTests {
     /// that.
     @Test("a payload with no signed meta claims is rejected as a pre-v2 file")
     func payloadWithoutClaimsIsRejected() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let json = CheckoutFixture.machinePayloadJSONWithoutClaims()
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
-        #expect(throws: TamgaCheckoutError.self) {
+        #expect(throws: TamgaCheckoutError.offlineFileFormat(
+            "Machine file payload is missing the signed 'meta' claims.")) {
             _ = try MachineFile.parse(pem).verifyAndDecrypt(
-                scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
+                scheme: .mlDsa87Sign, publicKey: key.spki,
                 licenseKey: "unused", fingerprint: "fp-abc123"
             )
         }
@@ -109,17 +110,17 @@ struct MachineFileClaimsTests {
 
     @Test("verifyAndDecrypt reads the system clock, so an already-expired file is rejected")
     func verifyAndDecryptEnforcesExpiryAgainstTheSystemClock() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         // Well in the past, so the assertion cannot depend on when it runs.
         let exp: Int64 = 1_000_000_000
         let json = CheckoutFixture.machinePayloadJSON(exp: exp)
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         #expect(throws: TamgaCheckoutError.expired(exp)) {
             _ = try MachineFile.parse(pem).verifyAndDecrypt(
-                scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
+                scheme: .mlDsa87Sign, publicKey: key.spki,
                 licenseKey: "unused", fingerprint: "fp-abc123"
             )
         }

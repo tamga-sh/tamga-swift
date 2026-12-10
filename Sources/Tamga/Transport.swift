@@ -268,9 +268,9 @@ struct Transport: Sendable {
             let (data, response) = try await perform(request)
 
             if response.statusCode != 429 || !retryable || attempt >= maxRetries {
-                try verifySignature(response: response, body: data, signed: signed)
+                let verified = try verifySignature(response: response, body: data, signed: signed)
                 try throwIfError(data: data, response: response)
-                return (data, response.statusCode)
+                return (verified, response.statusCode)
             }
 
             let delay = Self.retryDelayMilliseconds(

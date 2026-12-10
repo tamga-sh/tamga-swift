@@ -193,9 +193,9 @@ extension TamgaClient {
     /// Generates a signed offline proof for a machine over the supplied
     /// dataset.
     ///
-    /// Verify it later with `MachineProof` against the same dataset. The
-    /// signature covers a canonical, recursively key-sorted rendering, so the
-    /// dataset must round-trip byte-identically.
+    /// Verify it later with `MachineProof.verifyV3`, passing the same dataset
+    /// in the expectation. Put a fresh verifier nonce in `dataset` so a captured
+    /// proof cannot be replayed.
     ///
     /// **Not callable with a license-key credential.** Like `resetHeartbeat`
     /// this is role-gated server-side, and a license-scoped credential is not in
@@ -213,8 +213,7 @@ extension TamgaClient {
         let envelope = try Self.decode(
             DataMetaEnvelope<MachineAttributes, ProofMeta>.self, from: data)
         return OfflineProofResult(machine: Machine.fromResource(envelope.data),
-                                  proof: envelope.meta?.proof,
-                                  proofV2: envelope.meta?.proofV2)
+                                  proof: envelope.meta?.proof)
     }
 
     // MARK: - Components and processes

@@ -114,8 +114,11 @@ extension Transport {
     /// through `NSUnderlyingError`.
     static func withoutRequestURL(_ error: any Error) -> any Error {
         let nsError = error as NSError
+        // "NSErrorFailingURLStringKey" is the value of the deprecated
+        // `NSURLErrorFailingURLStringErrorKey`, spelled out so the key is still
+        // stripped without referencing the deprecated constant.
         let urlKeys: Set<String> = [
-            NSURLErrorFailingURLErrorKey, NSURLErrorFailingURLStringErrorKey, "NSErrorFailingURLKey",
+            NSURLErrorFailingURLErrorKey, "NSErrorFailingURLKey",
             "NSErrorFailingURLStringKey", "_NSURLErrorFailingURLSessionTaskErrorKey",
             "_NSURLErrorRelatedURLSessionTaskErrorKey"
         ]
@@ -226,7 +229,9 @@ extension Transport {
     /// Retries after a 429 reuse it, which is sound: the 429 reply is never
     /// verified or accepted, so no signed reply for this nonce exists before the
     /// one that is. The body hashed later is `request.httpBody`: the bytes
-    /// that go on the wire, with no compression applied after.
+    /// that go on the wire, with no compression applied after. The reply may be
+    /// content-coded: the signature is inside the body, so the transport's
+    /// transparent decompression hands the verifier the envelope unchanged.
     func signedRequest(
         for request: inout URLRequest, method: String, signResponse: Bool
     ) -> (signing: ResponseSigning, info: SignedRequestInfo)? {
@@ -235,24 +240,18 @@ extension Transport {
             method: method, url: request.url, nonce: nonceGenerator(), body: request.httpBody)
         request.setValue(ResponseSignatureVerifier.acceptHeader(nonce: info.nonce),
                          forHTTPHeaderField: "Tamga-Accept-Signature")
-        // A signed reply carries no content-coding, so its digest is over exactly the
-        // bytes received. URLSession offers `gzip, deflate` by default and decodes a
-        // coded reply before the SDK sees it, which would let a middlebox change what
-        // is hashed; ask for the identity coding instead.
-        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         return (signing, info)
     }
 
-    /// `require` covers 2xx replies only: the server guarantees a signature there
-    /// and nowhere else. An error reply that does carry signature headers is
-    /// still verified.
+    /// Returns the body the caller decodes: the verified inner body of a signed
+    /// reply, or the reply unchanged when no signature was asked for. The server
+    /// signs `2xx` replies only, so an error reply passes through to the error
+    /// path.
     func verifySignature(
         response: HTTPURLResponse, body: Data, signed: (signing: ResponseSigning, info: SignedRequestInfo)?
-    ) throws {
-        guard let signed else { return }
-        let isSuccess = (200..<300).contains(response.statusCode)
-        try ResponseSignatureVerifier.verify(
-            response: response, body: body, request: signed.info,
-            signing: isSuccess ? signed.signing : ResponseSigning(keySet: signed.signing.keySet))
+    ) throws -> Data {
+        guard let signed else { return body }
+        return try ResponseSignatureVerifier.verify(
+            statusCode: response.statusCode, body: body, request: signed.info, signing: signed.signing)
     }
 }

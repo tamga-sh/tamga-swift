@@ -3,26 +3,15 @@ import Foundation
 /// Picks the signing key an offline file was actually signed with, out of the
 /// set of keys the account has held.
 ///
-/// ## Order, and why it is this way round
+/// Every usable key is tried against the signature and the first that passes
+/// wins. Nothing inside `enc` is read on the way: the file's `kid` claim lives
+/// inside the signed (and possibly encrypted) payload, so using it to pick a
+/// key, or to label a failure, would mean parsing attacker-supplied bytes
+/// before anything has vouched for them. When no key passes, the error lists
+/// the ids that were tried and nothing else.
 ///
-/// The obvious implementation reads the file's `kid` claim first and uses it
-/// to look a key up. That inverts the one ordering rule the rest of this
-/// directory is built on -- verify the signature before interpreting anything
-/// inside `enc` -- because the claim lives *inside* the signed (and possibly
-/// encrypted) payload, so reading it means parsing attacker-supplied bytes
-/// before anything has vouched for them.
-///
-/// So this does the opposite. Every candidate key is tried against the
-/// signature first, and the happy path never touches the payload
-/// unverified. The claim is read only after every key has failed -- at which
-/// point the file is already known not to be authentic under any key we hold,
-/// and the only remaining question is which of two errors to report. Its
-/// value picks an error label and is used for nothing else.
-///
-/// The cost is at most one signature check per key the account has ever held,
-/// which for Ed25519 is microseconds and for a realistic key set is a handful
-/// of them. `kid` is an unauthenticated hint in JWS too, for the same reason:
-/// it selects a key from a trusted set, it never establishes trust.
+/// The cost is at most one ML-DSA-87 verification per key the account has
+/// ever held, a fraction of a millisecond each, over a handful of keys.
 enum SigningKeySelection {
     /// The key that verified, together with its decoded public key bytes.
     struct Match {
@@ -35,68 +24,20 @@ enum SigningKeySelection {
     ///   - verify: runs the file's signature check against one candidate's
     ///     decoded public key. Must not throw: `alg` validation belongs before
     ///     this call, not once per key.
-    ///   - unverifiedKeyId: reads the file's own `kid` claim without verifying
-    ///     it. Called at most once, and only after every candidate has failed.
-    static func resolve(
-        keys: [TamgaSigningKey],
-        verify: (Data) -> Bool,
-        unverifiedKeyId: () -> String?
-    ) throws -> Match {
-        // An entry for another algorithm cannot verify an Ed25519 signature and
-        // is dropped rather than tried, so the diagnostics below say "no usable
-        // key" instead of "unknown key" when a set is present but irrelevant.
+    static func resolve(keys: [TamgaSigningKey], verify: (Data) -> Bool) throws -> Match {
+        // An entry for another algorithm, or one whose key is not an ML-DSA-87
+        // SPKI, cannot verify anything and is dropped rather than tried.
         let candidates = keys.compactMap { key -> Match? in
-            guard key.algorithm == TamgaSigningKey.ed25519Algorithm,
-                  let bytes = key.publicKeyBytes else { return nil }
+            guard key.isUsableMlDsa87, let bytes = key.publicKeyBytes else { return nil }
             return Match(key: key, publicKey: bytes)
         }
-
         guard !candidates.isEmpty else {
             throw TamgaSigningKeyError.noUsableSigningKey(available: keys.map(\.kid))
         }
-
         for candidate in candidates where verify(candidate.publicKey) {
             return candidate
         }
-
-        let available = candidates.map(\.key.kid)
-
-        // Nothing verified. Only now is the payload worth looking at, and only
-        // for the one field that separates the two failures.
-        guard let claimed = unverifiedKeyId() else {
-            throw TamgaCheckoutError.signatureVerificationFailed
-        }
-
-        // Match on the published id OR the locally derived one.
-        //
-        // Scope, because the obvious reading overstates it: this cannot decide
-        // whether anything verifies. Every candidate was already tried against
-        // the signature above and every one failed, so all that is left is
-        // which of two errors to report. A file legitimately signed by a
-        // mislabelled key returns from the loop above without any `kid` being
-        // read -- the lenient match is not what rescued it, and narrowing this
-        // to the served id would not endanger it.
-        //
-        // The rest of the fleet matches the served id only and surfaces a
-        // served/computed disagreement through the equivalent of
-        // `TamgaSigningKey.keyIdIsSelfConsistent` instead. Kept lenient here
-        // because on the one input where the two differ -- a file claiming the
-        // derived id of a mislabelled key the account really does hold -- "the
-        // key it names is right here and the signature is still bad" is the
-        // more accurate of the two labels, and changing an error label is a
-        // behaviour change this port has no reason to make on a patch. See
-        // `SigningKeyIdLenienceTests.derivedIdMatchOnlyPicksAnErrorLabel`,
-        // which is the only test in the package that tells the two rules
-        // apart.
-        let named = candidates.contains {
-            $0.key.kid == claimed || $0.key.computedKeyId == claimed
-        }
-        if named {
-            // The key it names is right here and the signature still fails.
-            // That is tampering, not rotation.
-            throw TamgaCheckoutError.signatureVerificationFailed
-        }
-        throw TamgaSigningKeyError.unknownSigningKey(kid: claimed, available: available)
+        throw TamgaSigningKeyError.signatureVerificationFailed(available: candidates.map(\.key.kid))
     }
 }
 
@@ -145,12 +86,8 @@ extension LicenseFile {
     /// before a key rotation still verifies -- and a file signed by a key the
     /// set does not contain is reported as such instead of as a forgery.
     ///
-    /// Licence files are always Ed25519-signed and their `kid` always names
-    /// their signing key (`check_out_license.rs:92-94` hashes the same
-    /// `account.ed25519_public_key` the file was signed with), so this applies
-    /// to every `.lic` file without qualification. The machine-file
-    /// counterpart carries a caveat; see
-    /// `MachineFile.verifyWithClaims(signingKeys:scheme:licenseKey:fingerprint:now:)`.
+    /// Licence and machine files are both signed with the account's active
+    /// ML-DSA-87 key, and their `kid` names it.
     ///
     /// Everything else matches
     /// `verifyWithClaims(publicKey:licenseKey:now:)`: the signature must pass,
@@ -160,12 +97,11 @@ extension LicenseFile {
     /// verifies under a retired key is authentic, and is also a signal that
     /// whatever issued it is overdue for a fresh checkout.
     ///
-    /// - Throws: `TamgaSigningKeyError.unknownSigningKey` when the file names a
-    ///   key the set does not hold, `TamgaSigningKeyError.noUsableSigningKey`
-    ///   when the set holds no usable Ed25519 key at all, and otherwise exactly
-    ///   what `verifyWithClaims(publicKey:licenseKey:now:)` throws --
-    ///   `.signatureVerificationFailed` here really does mean the named key is
-    ///   present and the signature is bad.
+    /// - Throws: `TamgaSigningKeyError.signatureVerificationFailed` when no key
+    ///   in the set verifies the file, `TamgaSigningKeyError.noUsableSigningKey`
+    ///   when the set holds no usable ML-DSA-87 key at all, and otherwise exactly
+    ///   what `verifyWithClaims(publicKey:licenseKey:now:)` throws after the
+    ///   signature has passed.
     public func verifyWithClaims(
         signingKeys: [TamgaSigningKey],
         licenseKey: String,
@@ -191,8 +127,7 @@ extension LicenseFile {
             keys: signingKeys,
             // `validateAlgorithm` above is the only thing `verify` throws for,
             // and it has already passed, so this cannot swallow a real error.
-            verify: { (try? verify(publicKey: $0)) == true },
-            unverifiedKeyId: { unverifiedClaims(licenseKey: licenseKey)?.kid }
+            verify: { (try? verify(publicKey: $0)) == true }
         )
 
         let verified = try verifiedPayload(
@@ -223,29 +158,15 @@ extension LicenseFile {
 // MARK: - Machine files
 
 extension MachineFile {
-    /// Verifies against a key set rather than a single key. **Ed25519-signed
-    /// machine files only.**
+    /// Verifies against a key set rather than a single key, so a file signed
+    /// before a key rotation still verifies. See
+    /// `LicenseFile.verifyWithClaims(signingKeys:licenseKey:now:options:)`.
     ///
-    /// The restriction is the server's, not this SDK's, and it is worth
-    /// stating precisely because the natural assumption is wrong. A machine
-    /// file's signing key is chosen by the licence's scheme
-    /// (`check_out_machine.rs:83-96`), but its `kid` claim is computed from
-    /// `account.ed25519_public_key` **whatever the scheme**
-    /// (`check_out_machine.rs:125-127`). For an RSA- or ECDSA-signed file the
-    /// claim therefore names a key that did not sign it, and `/signing-keys`
-    /// publishes Ed25519 keys only in any case
-    /// (`signing_keys.rs:95-99,150-154`). Those files get
-    /// `TamgaSigningKeyError.keyIdNotApplicable` here and must be verified with
-    /// `verifyWithClaims(scheme:publicKey:licenseKey:fingerprint:now:)` and the
-    /// account's own key for that algorithm. Nothing is lost by it:
-    /// `/actions/rotate-signing-key` rotates the Ed25519 key alone, so no other
-    /// scheme has a rotation to survive.
+    /// `scheme` is the licence's own `scheme`: `.none` (unset) and
+    /// `.mlDsa87Sign` verify, an unrecognised scheme is refused.
     ///
-    /// A `.none` scheme is accepted, matching the server's own default of
-    /// Ed25519 for an unset scheme (`check_out_machine.rs:68-73`).
-    ///
-    /// - Throws: `TamgaSigningKeyError.keyIdNotApplicable` for a
-    ///   non-Ed25519 scheme, plus everything
+    /// - Throws: `TamgaCheckoutError.schemeNotSupported` for an unrecognised
+    ///   `scheme`, plus everything
     ///   `LicenseFile.verifyWithClaims(signingKeys:licenseKey:now:)` throws and
     ///   everything `verifyWithClaims(scheme:publicKey:licenseKey:fingerprint:now:)`
     ///   throws.
@@ -270,21 +191,10 @@ extension MachineFile {
         fingerprint: String,
         options: MachineVerifyOptions
     ) throws -> VerifiedMachineFile {
-        guard scheme == .ed25519Sign || scheme == .none else {
-            throw TamgaSigningKeyError.keyIdNotApplicable(scheme: scheme.rawValue)
-        }
-
-        let algorithm = try validatedAlgorithm(scheme: scheme)
+        _ = try validatedAlgorithm(scheme: scheme)
 
         let match = try SigningKeySelection.resolve(
-            keys: signingKeys,
-            verify: { verifySignature(scheme: scheme, publicKey: $0) },
-            unverifiedKeyId: {
-                unverifiedClaims(
-                    algorithm: algorithm, licenseKey: licenseKey, fingerprint: fingerprint
-                )?.kid
-            }
-        )
+            keys: signingKeys, verify: { verifySignature(publicKey: $0) })
 
         let verified = try verifiedPayload(
             scheme: scheme,

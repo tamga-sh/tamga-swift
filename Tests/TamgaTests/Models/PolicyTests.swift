@@ -4,23 +4,33 @@ import Testing
 
 @Suite("LicenseScheme")
 struct LicenseSchemeTests {
-    @Test("wireValue maps every known wire string to its case")
-    func mapsKnownWireValues() {
-        #expect(LicenseScheme(wireValue: "ED25519_SIGN") == .ed25519Sign)
-        #expect(LicenseScheme(wireValue: "RSA_2048_PKCS1_SIGN") == .rsa2048Pkcs1Sign)
-        #expect(LicenseScheme(wireValue: "RSA_2048_PKCS1_PSS_SIGN") == .rsa2048Pkcs1PssSign)
-        #expect(LicenseScheme(wireValue: "ECDSA_P256_SIGN") == .ecdsaP256Sign)
-        #expect(LicenseScheme(wireValue: "RSA_2048_JWT_RS256") == .rsa2048JwtRs256)
+    @Test("ML_DSA_87_SIGN maps to .mlDsa87Sign and round-trips")
+    func mapsTheOnlyKnownWireValue() {
+        #expect(LicenseScheme(wireValue: "ML_DSA_87_SIGN") == .mlDsa87Sign)
+        #expect(LicenseScheme.mlDsa87Sign.rawValue == "ML_DSA_87_SIGN")
+        #expect(LicenseScheme(rawValue: "ML_DSA_87_SIGN") == .mlDsa87Sign)
     }
 
     @Test("wireValue maps nil and empty string to .none")
     func mapsMissingValueToNone() {
         #expect(LicenseScheme(wireValue: nil) == .none)
         #expect(LicenseScheme(wireValue: "") == .none)
+        #expect(LicenseScheme.none.rawValue.isEmpty)
     }
 
-    @Test("wireValue falls back to .none for an unrecognized string, without throwing")
-    func mapsUnrecognizedValueToNone() {
-        #expect(LicenseScheme(wireValue: "SOME_FUTURE_SCHEME") == .none)
+    @Test("a removed or future scheme is kept verbatim as .unknown, never as .none",
+          arguments: ["ED25519_SIGN", "ECDSA_P256_SIGN", "ECDSA_P384_SIGN", "RSA_2048_PKCS1_SIGN",
+                      "RSA_2048_JWT_RS256", "SOME_FUTURE_SCHEME"])
+    func keepsUnrecognisedValues(wire: String) {
+        let scheme = LicenseScheme(wireValue: wire)
+        #expect(scheme == .unknown(wire))
+        #expect(scheme.rawValue == wire)
+        #expect(!scheme.isSupported)
+    }
+
+    @Test("only .none and .mlDsa87Sign are verifiable")
+    func supportedSchemes() {
+        #expect(LicenseScheme.none.isSupported)
+        #expect(LicenseScheme.mlDsa87Sign.isSupported)
     }
 }

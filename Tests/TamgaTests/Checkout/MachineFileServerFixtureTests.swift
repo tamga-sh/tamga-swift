@@ -28,9 +28,11 @@ struct MachineFileServerFixtureTests {
         let certificate = try fixture.certificate()
         #expect(certificate.alg == fixture.alg)
 
-        let algorithm = try MachineFileAlgorithm.parse(certificate.alg)
-        #expect(algorithm.encoding == (fixture.encrypted ? .aes256Gcm : .base64))
-        #expect(certificate.alg.hasSuffix("+\(MachineFileAlgorithm.versionMarker)"))
+        let algorithm = try OfflineFileAlgorithm.parse(certificate.alg, kind: "machine")
+        #expect(algorithm == (fixture.encrypted ? .encrypted : .plain))
+        #expect(Data(base64Encoded: certificate.sig)?.count == MlDsa87.signatureLength)
+        #expect(fixture.publicKey?.count == MlDsa87.spkiLength)
+        #expect(TamgaSigningKey.keyId(forPublicKey: fixture.publicKeyB64) == fixture.kid)
     }
 
     /// M2, stated as bluntly as it can be: an encrypted machine file's `enc` is
@@ -173,10 +175,10 @@ struct MachineFileServerFixtureTests {
 
     // MARK: - The fixture set itself
 
-    @Test("the fixture set covers all four signing schemes the server can emit")
-    func fixtureSetCoversEverySigningScheme() {
-        let suffixes = Set(MachineFileFixture.all.compactMap { try? MachineFileAlgorithm.parse($0.alg).signingSuffix })
-        #expect(suffixes == ["ed25519", "ecdsa-p256", "rsa-sha256", "rsa-pss-sha256"])
+    @Test("the fixture set covers both alg values the server can emit")
+    func fixtureSetCoversEveryAlg() {
+        let algs = Set(MachineFileFixture.all.map(\.alg))
+        #expect(algs == ["base64+ml-dsa-87", "aes-256-gcm+ml-dsa-87"])
         #expect(MachineFileFixture.all.contains { $0.encrypted })
         #expect(MachineFileFixture.all.contains { $0.expired })
     }

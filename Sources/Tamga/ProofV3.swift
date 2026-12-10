@@ -1,15 +1,16 @@
-import Crypto
 import Foundation
 
 /// How old an offline proof may be. A required argument with no default, so a
-/// caller has to decide: "unlimited" is a choice, not an omission.
+/// caller has to decide: "unlimited" is a choice, not an omission, and is the
+/// only way to switch the age check off. A negative `seconds` is refused with
+/// `TamgaCheckoutError.invalidArgument`.
 public enum ProofMaxAge: Equatable, Sendable {
     case unlimited
     case seconds(Int64)
 }
 
 /// What the verifier of an offline proof expects it to be bound to.
-public struct ProofV2Expectation: Equatable, Sendable {
+public struct ProofV3Expectation: Equatable, Sendable {
     public var accountId: String
     public var machineId: String
     public var fingerprint: String
@@ -40,8 +41,8 @@ public struct ProofV2Expectation: Equatable, Sendable {
     }
 }
 
-/// An offline proof v2 that verified.
-public struct VerifiedProofV2: Sendable {
+/// An offline proof v3 that verified.
+public struct VerifiedProofV3: Sendable {
     public let issuedAt: Int64
     public let keyId: String
     public let accountId: String
@@ -59,7 +60,7 @@ public struct VerifiedProofV2: Sendable {
     public let rawPayload: Data
 }
 
-private struct ProofV2License: Decodable {
+private struct ProofV3License: Decodable {
     let id: String
     let policyId: String
     let productId: String
@@ -73,14 +74,14 @@ private struct ProofV2License: Decodable {
     }
 }
 
-private struct ProofV2Payload: Decodable {
+private struct ProofV3Payload: Decodable {
     struct Account: Decodable { let id: String }
     struct Machine: Decodable { let id: String, fingerprint: String }
     let version: Int
     let iat: Int64
     let kid: String
     let account: Account
-    let license: ProofV2License
+    let license: ProofV3License
     let machine: Machine
     let dataset: JSONValue
 
@@ -89,16 +90,22 @@ private struct ProofV2Payload: Decodable {
     }
 }
 
-extension MachineProof {
-    public static let versionPrefixV2 = "v2."
+/// Offline proof verification (air-gapped liveness), the `meta.proof` of
+/// `TamgaClient.generateOfflineProof`.
+public enum MachineProof {
+    /// The only proof version this SDK accepts.
+    public static let versionPrefixV3 = "v3."
 
-    /// Verifies an offline proof v2 (`meta.proof_v2` of
-    /// `generateOfflineProof`), in this order:
+    /// Verifies an offline proof v3, in this order:
     ///
-    /// 1. the format, `v2.<payload>.<signature>`, both base64url without padding;
-    /// 2. the Ed25519 signature over the ASCII bytes of the middle segment, with
-    ///    any key of `signingKeys` -- **before** anything is decoded;
-    /// 3. decode, and `v == 2`;
+    /// 0. `now` within 0...9999-12-31 and a non-negative `maxAge`
+    ///    (`.invalidArgument`);
+    /// 1. the format, `v3.<payload>.<signature>`, both base64url without
+    ///    padding, the signature exactly 4627 bytes;
+    /// 2. the ML-DSA-87 signature (context `tamga/offline-proof/v3`) over the
+    ///    ASCII bytes of the middle segment, with any key of `signingKeys` --
+    ///    **before** anything is decoded;
+    /// 3. decode, and `v == 3`;
     /// 4. account, machine and fingerprint equal `expected`'s (`.proofMismatch`);
     /// 5. the licence and product, when `expected` names them
     ///    (`.licenseMismatch`, `.productMismatch`);
@@ -107,47 +114,50 @@ extension MachineProof {
     /// 8. `now - iat > maxAge` (`.proofTooOld`);
     /// 9. the dataset, when `expected` carries one.
     ///
-    /// Unlike the v1x0 proof (`verify(publicKeyDER:accountId:machineId:fingerprint:dataset:)`,
-    /// deprecated: it carries no time and no licence or product binding, so a
-    /// proof stays valid forever for anyone who captured it), a v2 proof is
-    /// bound to a licence and a moment.
+    /// Every key is tried in step 2 because the payload's `kid` is unverified
+    /// until a key has passed; trying all of them gives the same result as
+    /// trying the named key first.
     ///
     /// `signingKeys` must be keys compiled into your build; see
     /// `TamgaClient.listSigningKeys()`.
-    public static func verifyV2(
+    public static func verifyV3(
         _ proof: String,
         signingKeys: [TamgaSigningKey],
-        expected: ProofV2Expectation,
+        expected: ProofV3Expectation,
         maxAge: ProofMaxAge,
         now: Int64
-    ) throws -> VerifiedProofV2 {
+    ) throws -> VerifiedProofV3 {
+        try OfflineChecks.validateClock(now)
+        if case .seconds(let limit) = maxAge, limit < 0 {
+            throw TamgaCheckoutError.invalidArgument("The offline proof maxAge \(limit) is negative.")
+        }
         let segments = proof.split(separator: ".", omittingEmptySubsequences: false)
-        guard segments.count == 3, segments[0] + "." == versionPrefixV2[...] else {
+        guard segments.count == 3, segments[0] + "." == versionPrefixV3[...] else {
             throw TamgaCheckoutError.unsupportedAlgorithm(
-                "Unrecognized offline proof format: expected 'v2.<payload>.<signature>'.")
+                "Unrecognized offline proof format: expected 'v3.<payload>.<signature>'.")
         }
         let payloadSegment = String(segments[1])
-        guard let signature = Base64URL.decode(String(segments[2])), signature.count == 64 else {
-            throw TamgaCheckoutError.signatureVerificationFailed
+        let signature = Base64URL.decode(String(segments[2])).flatMap {
+            $0.count == MlDsa87.signatureLength ? $0 : nil
         }
-
         try verifySignature(Data(payloadSegment.utf8), signature: signature, signingKeys: signingKeys)
 
         guard let rawPayload = Base64URL.decode(payloadSegment) else {
             throw TamgaCheckoutError.offlineFileFormat("Offline proof payload is not valid base64url.")
         }
-        let payload: ProofV2Payload
+        let payload: ProofV3Payload
         do {
-            payload = try JSONDecoder().decode(ProofV2Payload.self, from: rawPayload)
+            try StrictJSON.validate(rawPayload)
+            payload = try JSONDecoder().decode(ProofV3Payload.self, from: rawPayload)
         } catch {
-            throw TamgaCheckoutError.offlineFileFormat("Offline proof payload JSON is malformed.")
+            throw TamgaCheckoutError.offlineFileFormat("Offline proof payload JSON is malformed: \(error)")
         }
-        guard payload.version == 2 else {
+        guard payload.version == 3 else {
             throw TamgaCheckoutError.unsupportedAlgorithm("Unsupported offline proof version \(payload.version).")
         }
 
         try check(payload, against: expected, maxAge: maxAge, now: now)
-        return VerifiedProofV2(
+        return VerifiedProofV3(
             issuedAt: payload.iat, keyId: payload.kid, accountId: payload.account.id,
             licenseId: payload.license.id, policyId: payload.license.policyId,
             productId: payload.license.productId, licenseStatus: payload.license.status,
@@ -156,24 +166,27 @@ extension MachineProof {
             dataset: payload.dataset, rawPayload: rawPayload)
     }
 
+    /// A `nil` signature (not base64url, or not 4627 bytes) fails exactly like
+    /// one that does not verify.
     private static func verifySignature(
-        _ message: Data, signature: Data, signingKeys: [TamgaSigningKey]
+        _ message: Data, signature: Data?, signingKeys: [TamgaSigningKey]
     ) throws {
-        let usable = signingKeys.compactMap { key -> Data? in
-            key.algorithm == TamgaSigningKey.ed25519Algorithm ? key.publicKeyBytes : nil
+        let usable = signingKeys.compactMap { key -> (kid: String, spki: Data)? in
+            guard key.isUsableMlDsa87, let spki = key.publicKeyBytes else { return nil }
+            return (key.kid, spki)
         }
         guard !usable.isEmpty else {
             throw TamgaSigningKeyError.noUsableSigningKey(available: signingKeys.map(\.kid))
         }
-        guard usable.contains(where: {
-            Ed25519.verify(publicKey: $0, message: message, signature: signature)
+        guard let signature, usable.contains(where: {
+            MlDsa87.verify(publicKeySPKI: $0.spki, message: message, signature: signature, context: .offlineProof)
         }) else {
-            throw TamgaCheckoutError.signatureVerificationFailed
+            throw TamgaSigningKeyError.signatureVerificationFailed(available: usable.map(\.kid))
         }
     }
 
     private static func check(
-        _ payload: ProofV2Payload, against expected: ProofV2Expectation,
+        _ payload: ProofV3Payload, against expected: ProofV3Expectation,
         maxAge: ProofMaxAge, now: Int64
     ) throws {
         guard payload.account.id == expected.accountId else {
@@ -205,32 +218,12 @@ extension MachineProof {
         if payload.iat > now + LicenseFile.clockSkewToleranceSeconds {
             throw TamgaCheckoutError.proofNotYetValid(issuedAt: payload.iat)
         }
-        if case .seconds(let limit) = maxAge, now - payload.iat > limit {
+        // `now - limit` cannot overflow: both are validated non-negative.
+        if case .seconds(let limit) = maxAge, payload.iat < now - limit {
             throw TamgaCheckoutError.proofTooOld(issuedAt: payload.iat)
         }
         if let dataset = expected.dataset, dataset != payload.dataset {
             throw TamgaCheckoutError.proofMismatch("dataset")
         }
-    }
-}
-
-/// base64url without padding, the encoding of both proof segments.
-enum Base64URL {
-    static func decode(_ text: String) -> Data? {
-        guard !text.isEmpty,
-              text.utf8.allSatisfy({ $0 == 0x2D || $0 == 0x5F || ($0 >= 0x30 && $0 <= 0x39)
-                  || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) })
-        else { return nil }
-        var standard = text.replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        standard += String(repeating: "=", count: (4 - standard.count % 4) % 4)
-        return Data(base64Encoded: standard)
-    }
-
-    static func encode(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
     }
 }

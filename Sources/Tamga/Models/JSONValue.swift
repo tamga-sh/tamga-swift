@@ -11,11 +11,10 @@ import Foundation
 /// escape hatch.
 ///
 /// `.int` and `.double` are distinct cases, not one `.number(Double)` case:
-/// collapsing them would silently reformat a plain integer field (e.g.
-/// `5`) as a float (`5.0`) when re-serialized by `CanonicalJson` -- a byte
-/// for the signed payload doesn't match what a caller's dataset actually
-/// contained, breaking `Proof` signature verification for any dataset with
-/// an integer field. Decoding tries `Int64` before `Double` so a wire value
+/// collapsing them would silently turn a plain integer field (e.g. `5`) into a
+/// float (`5.0`), so a dataset compared against a verified offline proof
+/// (`ProofV3Expectation.dataset`) would no longer equal what the server signed.
+/// Decoding tries `Int64` before `Double` so a wire value
 /// like `"42"` decodes as `.int(42)`, not `.double(42.0)`.
 ///
 /// NOT `indirect` at the type level -- `.object([String: JSONValue])` and

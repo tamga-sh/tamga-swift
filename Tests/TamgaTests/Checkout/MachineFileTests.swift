@@ -1,5 +1,3 @@
-import Crypto
-import CryptoExtras
 import Foundation
 import Testing
 
@@ -7,104 +5,61 @@ import Testing
 
 @Suite("MachineFile")
 struct MachineFileTests {
-    @Test("verify succeeds for a valid Ed25519-signed file")
-    func verifySucceedsForEd25519() throws {
-        let key = Curve25519.Signing.PrivateKey()
-        let json = CheckoutFixture.machinePayloadJSON()
-        let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
-
-        let file = try MachineFile.parse(pem)
-        #expect(try file.verify(scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation))
+    private func plainFile(key: TestMlDsaKey) -> String {
+        let enc = CheckoutFixture.plainEnc(json: CheckoutFixture.machinePayloadJSON())
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: key)
+        return CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
     }
 
-    @Test("verify succeeds for a valid ECDSA-P256-signed file")
-    func verifySucceedsForEcdsaP256() throws {
-        let key = P256.Signing.PrivateKey()
-        let json = CheckoutFixture.machinePayloadJSON()
-        let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ecdsaSign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ecdsa-p256+v2")
-
-        let file = try MachineFile.parse(pem)
-        #expect(try file.verify(scheme: .ecdsaP256Sign, publicKey: key.publicKey.derRepresentation))
+    @Test("verify succeeds for a valid ML-DSA-87-signed file")
+    func verifySucceedsForMlDsa87() throws {
+        let key = TestMlDsaKey()
+        let file = try MachineFile.parse(plainFile(key: key))
+        #expect(try file.verify(scheme: .mlDsa87Sign, publicKey: key.spki))
     }
 
-    @Test("verify succeeds for a valid RSA-PKCS1-signed file")
-    func verifySucceedsForRsaPkcs1() throws {
-        let pair = RsaTestKey.generate()
-        let json = CheckoutFixture.machinePayloadJSON()
-        let enc = CheckoutFixture.plainEnc(json: json)
-        let padding = _RSA.Signing.Padding.insecurePKCS1v1_5
-        let sig = CheckoutFixture.rsaSign(enc: enc, privateKey: pair.privateKey, padding: padding)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+rsa-sha256+v2")
-
-        let file = try MachineFile.parse(pem)
-        #expect(try file.verify(scheme: .rsa2048Pkcs1Sign, publicKey: pair.publicKeySPKI))
+    @Test("verify treats .none scheme the same as ML_DSA_87_SIGN (server default)")
+    func verifyNoneSchemeDefaultsToMlDsa87() throws {
+        let key = TestMlDsaKey()
+        let file = try MachineFile.parse(plainFile(key: key))
+        #expect(try file.verify(scheme: .none, publicKey: key.spki))
     }
 
-    @Test("verify succeeds for a valid RSA-PSS-signed file")
-    func verifySucceedsForRsaPss() throws {
-        let pair = RsaTestKey.generate()
-        let json = CheckoutFixture.machinePayloadJSON()
-        let enc = CheckoutFixture.plainEnc(json: json)
-        let padding = _RSA.Signing.Padding.PSS
-        let sig = CheckoutFixture.rsaSign(enc: enc, privateKey: pair.privateKey, padding: padding)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+rsa-pss-sha256+v2")
-
-        let file = try MachineFile.parse(pem)
-        #expect(try file.verify(scheme: .rsa2048Pkcs1PssSign, publicKey: pair.publicKeySPKI))
-    }
-
-    @Test("verify treats .none scheme the same as Ed25519 (server default)")
-    func verifyNoneSchemeDefaultsToEd25519() throws {
-        let key = Curve25519.Signing.PrivateKey()
-        let json = CheckoutFixture.machinePayloadJSON()
-        let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
-
-        let file = try MachineFile.parse(pem)
-        #expect(try file.verify(scheme: .none, publicKey: key.publicKey.rawRepresentation))
-    }
-
-    /// GOTCHA regression: RSA_2048_JWT_RS256 must be explicitly rejected,
-    /// never silently routed to another RSA verifier -- the algorithm-
-    /// confusion risk this SDK family's own docs call out repeatedly.
-    @Test("verify throws schemeNotSupported for RSA_2048_JWT_RS256, never attempting verification")
-    func verifyThrowsForJwtRs256Scheme() throws {
-        let pair = RsaTestKey.generate()
-        let json = CheckoutFixture.machinePayloadJSON()
-        let enc = CheckoutFixture.plainEnc(json: json)
-        // Even a validly-signed PKCS1 signature must not slip through under
-        // the JWT scheme -- the scheme itself is rejected before any
-        // signature check runs.
-        let padding = _RSA.Signing.Padding.insecurePKCS1v1_5
-        let sig = CheckoutFixture.rsaSign(enc: enc, privateKey: pair.privateKey, padding: padding)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+rsa-sha256+v2")
-
-        let file = try MachineFile.parse(pem)
-        let expectedMessage =
-            "RSA_2048_JWT_RS256 is rejected server-side for machine files (422 SCHEME_NOT_SUPPORTED) " +
-            "and is not implemented client-side either -- this SDK never attempts JWT/RS256 verification."
-        #expect(throws: TamgaCheckoutError.schemeNotSupported(expectedMessage)) {
-            _ = try file.verify(scheme: .rsa2048JwtRs256, publicKey: pair.publicKeySPKI)
+    @Test("verify throws schemeNotSupported for a removed scheme, before any signature check",
+          arguments: ["ED25519_SIGN", "ECDSA_P384_SIGN", "RSA_2048_JWT_RS256"])
+    func verifyThrowsForRemovedScheme(wire: String) throws {
+        let key = TestMlDsaKey()
+        let file = try MachineFile.parse(plainFile(key: key))
+        do {
+            _ = try file.verify(scheme: LicenseScheme(wireValue: wire), publicKey: key.spki)
+            Issue.record("a \(wire) licence must be refused")
+        } catch TamgaCheckoutError.schemeNotSupported(let message) {
+            #expect(message.contains(wire))
         }
+    }
+
+    @Test("a machine file signed with the licence-file context does not verify")
+    func licenceContextSignatureIsRefused() throws {
+        let key = TestMlDsaKey()
+        let enc = CheckoutFixture.plainEnc(json: CheckoutFixture.machinePayloadJSON())
+        let sig = CheckoutFixture.licenseSign(enc: enc, privateKey: key)
+        let file = try MachineFile.parse(
+            CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87"))
+        #expect(try file.verify(scheme: .mlDsa87Sign, publicKey: key.spki) == false)
     }
 
     @Test("verifyAndDecrypt returns the embedded Machine for a valid plain (unencrypted) file")
     func verifyAndDecryptReturnsMachineForPlainFile() throws {
-        let signingKey = Curve25519.Signing.PrivateKey()
+        let signingKey = TestMlDsaKey()
         let fingerprint = "plain-fingerprint-xyz"
         let json = CheckoutFixture.machinePayloadJSON(fingerprint: fingerprint)
         let enc = CheckoutFixture.plainEnc(json: json)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: signingKey)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: signingKey)
+        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         let file = try MachineFile.parse(pem)
         let machine = try file.verifyAndDecrypt(
-            scheme: .ed25519Sign, publicKey: signingKey.publicKey.rawRepresentation,
+            scheme: .mlDsa87Sign, publicKey: signingKey.spki,
             licenseKey: "unused-for-plain", fingerprint: fingerprint
         )
 
@@ -114,18 +69,18 @@ struct MachineFileTests {
 
     @Test("verifyAndDecrypt returns the embedded Machine for a valid encrypted file")
     func verifyAndDecryptReturnsMachineForEncryptedFile() throws {
-        let signingKey = Curve25519.Signing.PrivateKey()
+        let signingKey = TestMlDsaKey()
         let licenseKey = "TAMGA-LICENSE-KEY"
         let fingerprint = "machine-fingerprint-xyz"
         let aesKey = Hkdf.deriveMachineFileKey(licenseKey: licenseKey, fingerprint: fingerprint)
         let json = CheckoutFixture.machinePayloadJSON(fingerprint: fingerprint)
         let enc = CheckoutFixture.machineEncryptedEnc(json: json, key: aesKey)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: signingKey)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ed25519+v2")
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: signingKey)
+        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ml-dsa-87")
 
         let file = try MachineFile.parse(pem)
         let machine = try file.verifyAndDecrypt(
-            scheme: .ed25519Sign, publicKey: signingKey.publicKey.rawRepresentation,
+            scheme: .mlDsa87Sign, publicKey: signingKey.spki,
             licenseKey: licenseKey, fingerprint: fingerprint
         )
 
@@ -138,17 +93,17 @@ struct MachineFileTests {
         // GOTCHA regression: machine-file decryption binds BOTH the license
         // key AND the fingerprint via HKDF's `info` parameter -- a correct
         // license key with the wrong fingerprint must still fail closed.
-        let signingKey = Curve25519.Signing.PrivateKey()
+        let signingKey = TestMlDsaKey()
         let licenseKey = "TAMGA-LICENSE-KEY"
         let realFingerprint = "real-fingerprint"
         let aesKey = Hkdf.deriveMachineFileKey(licenseKey: licenseKey, fingerprint: realFingerprint)
         let json = CheckoutFixture.machinePayloadJSON(fingerprint: realFingerprint)
         let enc = CheckoutFixture.machineEncryptedEnc(json: json, key: aesKey)
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: signingKey)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ed25519+v2")
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: signingKey)
+        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ml-dsa-87")
 
         let file = try MachineFile.parse(pem)
-        // Distinct from signatureVerificationFailed -- the Ed25519 signature
+        // Distinct from signatureVerificationFailed -- the ML-DSA-87 signature
         // over `enc` is genuinely valid here; only the AES-GCM decrypt step
         // (HKDF derives a different key for the wrong fingerprint) fails.
         let expectedMessage =
@@ -156,7 +111,7 @@ struct MachineFileTests {
             "files) are correct, or the file may be corrupted."
         #expect(throws: TamgaCheckoutError.decryptionFailed(expectedMessage)) {
             _ = try file.verifyAndDecrypt(
-                scheme: .ed25519Sign, publicKey: signingKey.publicKey.rawRepresentation,
+                scheme: .mlDsa87Sign, publicKey: signingKey.spki,
                 licenseKey: licenseKey, fingerprint: "wrong-fingerprint"
             )
         }
@@ -164,7 +119,7 @@ struct MachineFileTests {
 
     @Test("parse throws offlineFileFormat for a missing BEGIN marker")
     func parseThrowsForMissingBeginMarker() {
-        #expect(throws: TamgaCheckoutError.self) {
+        #expect(throws: TamgaCheckoutError.offlineFileFormat("Missing '-----BEGIN MACHINE FILE-----' marker.")) {
             _ = try MachineFile.parse("not a pem file\n-----END MACHINE FILE-----")
         }
     }
@@ -172,7 +127,7 @@ struct MachineFileTests {
     @Test("parse throws offlineFileFormat for malformed base64 body")
     func parseThrowsForMalformedBase64() {
         let pem = "-----BEGIN MACHINE FILE-----\nnot valid base64!!!\n-----END MACHINE FILE-----"
-        #expect(throws: TamgaCheckoutError.self) {
+        #expect(throws: TamgaCheckoutError.offlineFileFormat("Machine file body is not valid base64.")) {
             _ = try MachineFile.parse(pem)
         }
     }
@@ -181,31 +136,32 @@ struct MachineFileTests {
     func parseThrowsForMalformedCertificateJSON() {
         let body = Data("not a certificate".utf8).base64EncodedString()
         let pem = "-----BEGIN MACHINE FILE-----\n\(body)\n-----END MACHINE FILE-----"
-        #expect(throws: TamgaCheckoutError.self) {
+        #expect(throws: TamgaCheckoutError.offlineFileFormat(
+            "Machine file certificate JSON is malformed: unexpected value")) {
             _ = try MachineFile.parse(pem)
         }
     }
 
     @Test("verify returns false for a malformed base64 signature")
     func verifyReturnsFalseForMalformedBase64Signature() throws {
-        let key = Curve25519.Signing.PrivateKey()
-        let pem = CheckoutFixture.wrapMachinePEM(enc: "AA==", sig: "not valid base64!!!", alg: "base64+ed25519+v2")
+        let key = TestMlDsaKey()
+        let pem = CheckoutFixture.wrapMachinePEM(enc: "AA==", sig: "not valid base64!!!", alg: "base64+ml-dsa-87")
 
         let file = try MachineFile.parse(pem)
-        #expect(try !file.verify(scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation))
+        #expect(try !file.verify(scheme: .mlDsa87Sign, publicKey: key.spki))
     }
 
     @Test("verifyAndDecrypt throws offlineFileFormat when enc is not valid base64")
     func verifyAndDecryptThrowsForMalformedEncBase64() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let enc = "not valid base64!!!"
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         let file = try MachineFile.parse(pem)
-        #expect(throws: TamgaCheckoutError.self) {
+        #expect(throws: TamgaCheckoutError.offlineFileFormat("Machine file 'enc' is not valid base64.")) {
             _ = try file.verifyAndDecrypt(
-                scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
+                scheme: .mlDsa87Sign, publicKey: key.spki,
                 licenseKey: "unused", fingerprint: "unused"
             )
         }
@@ -213,15 +169,16 @@ struct MachineFileTests {
 
     @Test("verifyAndDecrypt throws offlineFileFormat for a decoded payload that's not valid resource JSON")
     func verifyAndDecryptThrowsForMalformedPayloadJSON() throws {
-        let key = Curve25519.Signing.PrivateKey()
+        let key = TestMlDsaKey()
         let enc = Data("not resource json".utf8).base64EncodedString()
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ed25519+v2")
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "base64+ml-dsa-87")
 
         let file = try MachineFile.parse(pem)
-        #expect(throws: TamgaCheckoutError.self) {
+        #expect(throws: TamgaCheckoutError.offlineFileFormat(
+            "Machine file payload JSON is malformed: unexpected value")) {
             _ = try file.verifyAndDecrypt(
-                scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
+                scheme: .mlDsa87Sign, publicKey: key.spki,
                 licenseKey: "unused", fingerprint: "unused"
             )
         }
@@ -233,26 +190,27 @@ struct MachineFileTests {
     @Test(
         "verifyAndDecrypt throws offlineFileFormat for malformed encrypted enc framings",
         arguments: [
-            Data([0x01, 0x02, 0x03]).base64EncodedString(),          // one blob, far too short
-            Data(repeating: 0x41, count: 64).base64EncodedString(),  // one blob, plausible length, no dot
-            "AAAAAAAAAAAAAAAA",                                       // valid base64, still no dot
-            "not-base64.also-not-base64",                             // dot pair, neither half decodes
-            "QUFBQUFBQUFBQUFB.",                                      // 12-byte nonce, empty ciphertext half
-            ".QUFBQUFBQUFBQUFB",                                      // empty nonce half
-            "QQ==.QUFBQUFBQUFBQUFBQUFBQQ==",                          // 1-byte nonce, not 12
-            "QUFBQUFBQUFBQUFB.QUFB",                                  // ciphertext shorter than the GCM tag
-            "QUFBQUFBQUFBQUFB.QUFB.QUFB"                              // three parts, not two
+            // one blob, far too short; one blob of plausible length; valid base64, still no dot
+            (Data([0x01, 0x02, 0x03]).base64EncodedString(), Framing.parts(1)),
+            (Data(repeating: 0x41, count: 64).base64EncodedString(), Framing.parts(1)),
+            ("AAAAAAAAAAAAAAAA", Framing.parts(1)),
+            ("not-base64.also-not-base64", Framing.notBase64),   // dot pair, neither half decodes
+            ("QUFBQUFBQUFBQUFB.", Framing.shortCiphertext),      // 12-byte nonce, empty ciphertext half
+            (".QUFBQUFBQUFBQUFB", Framing.nonce(0)),             // empty nonce half
+            ("QQ==.QUFBQUFBQUFBQUFBQUFBQQ==", Framing.nonce(1)), // 1-byte nonce, not 12
+            ("QUFBQUFBQUFBQUFB.QUFB", Framing.shortCiphertext),  // ciphertext shorter than the GCM tag
+            ("QUFBQUFBQUFBQUFB.QUFB.QUFB", Framing.parts(3))     // three parts, not two
         ]
     )
-    func verifyAndDecryptThrowsForMalformedEncryptedFraming(enc: String) throws {
-        let key = Curve25519.Signing.PrivateKey()
-        let sig = CheckoutFixture.ed25519Sign(enc: enc, privateKey: key)
-        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ed25519+v2")
+    func verifyAndDecryptThrowsForMalformedEncryptedFraming(enc: String, message: String) throws {
+        let key = TestMlDsaKey()
+        let sig = CheckoutFixture.machineSign(enc: enc, privateKey: key)
+        let pem = CheckoutFixture.wrapMachinePEM(enc: enc, sig: sig, alg: "aes-256-gcm+ml-dsa-87")
 
         let file = try MachineFile.parse(pem)
-        #expect(throws: TamgaCheckoutError.self) {
+        #expect(throws: TamgaCheckoutError.offlineFileFormat(message)) {
             _ = try file.verifyAndDecrypt(
-                scheme: .ed25519Sign, publicKey: key.publicKey.rawRepresentation,
+                scheme: .mlDsa87Sign, publicKey: key.spki,
                 licenseKey: "unused", fingerprint: "unused"
             )
         }
@@ -267,9 +225,26 @@ struct MachineFileTests {
     @Test("validateTtl throws ttlInvalid for zero, negative, and over-max values")
     func validateTtlRejectsInvalidValues() {
         for invalid in [0, -1, MachineFile.maxTtlSeconds + 1] {
-            #expect(throws: TamgaCheckoutError.self) {
+            #expect(throws: TamgaCheckoutError.ttlInvalid(
+                "ttl must be > 0 and <= 31536000 (365 days); got \(invalid).")) {
                 try MachineFile.validateTtl(invalid)
             }
         }
     }
+}
+
+/// The decryptor's framing errors, by the step that refuses them.
+private enum Framing {
+    static func parts(_ count: Int) -> String {
+        "Encrypted machine file 'enc' is not the expected '<nonce_b64>.<cipher_b64>' pair "
+            + "(found \(count) dot-separated part(s))."
+    }
+
+    static func nonce(_ length: Int) -> String {
+        "Encrypted machine file nonce is \(length) bytes, expected 12."
+    }
+
+    static let notBase64 = "Encrypted machine file 'enc' halves are not both valid base64."
+    static let shortCiphertext =
+        "Encrypted machine file ciphertext is shorter than the 16-byte GCM tag it must contain."
 }
