@@ -169,8 +169,7 @@ struct StrictJSONParser {
         }
         let maxMagnitude = 308
         if magnitude != maxMagnitude { return magnitude < maxMagnitude }
-        let lexemeText = String(decoding: bytes[lexeme], as: UTF8.self)
-        return Double(lexemeText)?.isFinite ?? false
+        return String(bytes: bytes[lexeme], encoding: .ascii).flatMap(Double.init)?.isFinite ?? false
     }
 
     /// The decimal value of ASCII digits, saturating far beyond any exponent

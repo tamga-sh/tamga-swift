@@ -71,4 +71,3 @@ struct SignedEnvelope: Equatable {
         return SignedEnvelope(body: body, contentDigest: digest, signatureInput: input, signature: signature)
     }
 }
-
