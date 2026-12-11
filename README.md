@@ -27,7 +27,7 @@ central-registry package name:
 ```swift
 // Package.swift
 dependencies: [
-    .package(url: "https://github.com/tamga-sh/tamga-swift", from: "1.8.0"),
+    .package(url: "https://github.com/tamga-sh/tamga-swift", from: "1.8.1"),
 ]
 ```
 <!-- x-release-please-end -->

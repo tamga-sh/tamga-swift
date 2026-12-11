@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.1](https://github.com/tamga-sh/tamga-swift/compare/v1.8.0...v1.8.1) (2026-12-11)
+
+
+### Features
+
+* **testing:** add TamgaTesting, a test-only ML-DSA-87 signer and signed-artefact builders ([#58](https://github.com/tamga-sh/tamga-swift/issues/58)) ([de45ff8](https://github.com/tamga-sh/tamga-swift/commit/de45ff87bae05e97906e1c52c497b501af93e72d))
+
 ## [1.8.0](https://github.com/tamga-sh/tamga-swift/compare/v1.7.0...v1.8.0) (2026-12-10)
 
 
