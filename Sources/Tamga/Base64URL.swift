@@ -2,7 +2,7 @@ import Foundation
 
 /// base64url without padding: the encoding of both offline-proof segments and
 /// of the signed-response nonce.
-enum Base64URL {
+package enum Base64URL {
     /// Strict: only the base64url alphabet, no padding, not empty.
     static func decode(_ text: String) -> Data? {
         guard !text.isEmpty,
@@ -15,7 +15,7 @@ enum Base64URL {
         return Data(base64Encoded: standard)
     }
 
-    static func encode(_ data: Data) -> String {
+    package static func encode(_ data: Data) -> String {
         data.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")

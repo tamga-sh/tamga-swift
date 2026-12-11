@@ -20,7 +20,7 @@ import Foundation
 /// 256-bit key space. The `NaiveKey` type that implemented it has been removed
 /// rather than deprecated -- leaving it available would let a caller silently
 /// keep using the weaker derivation.
-enum Hkdf {
+package enum Hkdf {
     /// Fixed salt for machine-file key derivation, matching the server exactly.
     static let salt = Data("tamga:machine-file-key-v1".utf8)
 
@@ -29,7 +29,7 @@ enum Hkdf {
 
     /// Derives the 32-byte AES key from the license key (as IKM) and machine
     /// fingerprint (as info).
-    static func deriveMachineFileKey(licenseKey: String, fingerprint: String) -> Data {
+    package static func deriveMachineFileKey(licenseKey: String, fingerprint: String) -> Data {
         let ikm = SymmetricKey(data: Data(licenseKey.utf8))
         let info = Data(fingerprint.utf8)
         let derived = HKDF<SHA256>.deriveKey(inputKeyMaterial: ikm, salt: salt, info: info, outputByteCount: keyLength)
@@ -46,7 +46,7 @@ enum Hkdf {
     /// `salt = "tamga:license-file-key-v1"`, `ikm = licenseKey`,
     /// `info = "license-file"`. No fingerprint -- a license file is not bound
     /// to a machine.
-    static func deriveLicenseFileKey(licenseKey: String) -> Data {
+    package static func deriveLicenseFileKey(licenseKey: String) -> Data {
         let ikm = SymmetricKey(data: Data(licenseKey.utf8))
         let derived = HKDF<SHA256>.deriveKey(
             inputKeyMaterial: ikm,

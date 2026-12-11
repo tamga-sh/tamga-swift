@@ -123,11 +123,11 @@ than let a future contributor "fix" one architecture back into the other:
   SDK family's standard defense against exactly this risk class, applied here deliberately rather
   than assumed away.
 
-## Three-Target Architecture
+## Target Architecture
 
 ```
 tamga-swift/
-├── Package.swift                — SPM manifest: 3 targets, no binary target
+├── Package.swift                — SPM manifest: 4 targets, no binary target
 ├── Sources/
 │   ├── Tamga/                    — public Swift API
 │   │   ├── TamgaClient.swift     — top-level client, split across TamgaClient+*.swift extensions
@@ -147,14 +147,27 @@ tamga-swift/
 │   │   │                             Page (keyset) + OffsetPage (machines only), requests/results
 │   │   └── Checkout/               — LicenseFile, MachineFile, OfflineFileAlgorithm, PemEnvelope,
 │   │                                 SigningKey(+Selection) (PEM parse/verify/decrypt)
+│   ├── TamgaTesting/             — TEST-ONLY product: TestSigningKey + signed-artefact builders
 │   └── TamgaObjC/                — thin Objective-C interop wrapper over Tamga
 ├── Tests/TamgaTests/             — Swift Testing (import Testing, NOT XCTest)
+├── Tests/TamgaTestingTests/      — TamgaTesting through the public API only (no @testable)
 ├── Scripts/check-coverage.sh     — hand-written 80% line-coverage gate for CI
 └── .github/workflows/
     ├── ci.yml                    — swiftlint + swift test + coverage (macOS), xcodebuild test
     │                                 (iOS), swift build/test (Linux, swift:6.2-jammy)
     └── release.yml               — release-please only; no binary-asset publish step (see that file's header comment)
 ```
+
+**`TamgaTesting` is a test-only product, and must stay one.** It is the public ML-DSA-87 signer
+(`TestSigningKey`) plus builders for licence/machine files, `v3.` proofs and signed validation replies,
+so an integrator's tests can produce what the server would (the FIPS 204 context strings make a
+general-purpose signer unusable). Rules: `Tamga` never depends on it (the dependency points one way);
+it reaches `MlDsa87`, `Hkdf`, `AesGcmCipher` and `Base64URL` through `package` access (never
+`@testable`, which would not build in release), so the signer and the verifier share one set of
+constants; it never imports a foreign private key; nothing prints key material; every public
+symbol's doc comment says test-only. Its tests live in `Tests/TamgaTestingTests` and use the public
+API only, apart from the one assertion that its contexts equal the verifier's. Wire-format changes
+to a signed format mean changing the builder too.
 
 `tamga-web`-equivalent: there is no server here. `Tamga` is the library target apps link against;
 `TamgaObjC` is a thin wrapper for Objective-C-only consumers, not a separate implementation.
