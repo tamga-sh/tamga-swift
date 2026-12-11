@@ -3,6 +3,10 @@ import Tamga
 import TamgaTesting
 import Testing
 
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
 @Suite("TamgaTesting: what the verifiers must refuse")
 struct NegativeTests {
     let key: TestSigningKey
