@@ -12,11 +12,15 @@ import Foundation
 /// (Not to be confused with `MLDSA87`, the library type this wraps: this enum
 /// owns the Tamga wire rules around it -- the SPKI shape, the signature length,
 /// the context strings and the key id.)
-enum MlDsa87 {
+///
+/// `package` access, not internal: the test-only `TamgaTesting` target signs with the
+/// same prefix, context strings and key-id rule the verifier uses, so the two cannot
+/// drift apart. Nothing here is public API.
+package enum MlDsa87 {
     /// The fixed DER header of an ML-DSA-87 `SubjectPublicKeyInfo`:
     /// `SEQUENCE { SEQUENCE { OID 2.16.840.1.101.3.4.3.19 }, BIT STRING }`,
     /// lengths included. Every valid key starts with exactly these 22 bytes.
-    static let spkiPrefix: [UInt8] = [
+    package static let spkiPrefix: [UInt8] = [
         0x30, 0x82, 0x0A, 0x32, 0x30, 0x0B, 0x06, 0x09, 0x60, 0x86, 0x48,
         0x01, 0x65, 0x03, 0x04, 0x03, 0x13, 0x03, 0x82, 0x0A, 0x21, 0x00
     ]
@@ -35,14 +39,14 @@ enum MlDsa87 {
     /// verifier picks the context from what it set out to verify -- the method
     /// that was called, a certificate's `BEGIN` label -- and never from anything
     /// inside the signed payload.
-    enum Context: Sendable, CaseIterable {
+    package enum Context: Sendable, CaseIterable {
         case licenseFile
         case machineFile
         case offlineProof
         case validationResponse
 
         /// The ASCII string, passed as its raw bytes with no terminator.
-        var string: String {
+        package var string: String {
             switch self {
             case .licenseFile: return "tamga/license-file/v1"
             case .machineFile: return "tamga/machine-file/v1"
@@ -51,7 +55,7 @@ enum MlDsa87 {
             }
         }
 
-        var bytes: Data { Data(string.utf8) }
+        package var bytes: Data { Data(string.utf8) }
     }
 
     /// The 2592-byte raw key inside an ML-DSA-87 SPKI, or `nil` when `spki` is
@@ -80,7 +84,7 @@ enum MlDsa87 {
     /// The key id: the first 8 bytes of SHA-384 over the full SPKI DER bytes,
     /// lowercase hex (16 characters). Not over the base64 text, and not over the
     /// raw key.
-    static func keyId(forSPKI spki: Data) -> String {
+    package static func keyId(forSPKI spki: Data) -> String {
         SHA384.hash(data: spki)
             .prefix(8)
             .map { String(format: "%02x", $0) }

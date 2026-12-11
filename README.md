@@ -623,6 +623,70 @@ An application on a customer's machine or site must verify only against keys com
 must never merge fetched keys into that set. Rotate by shipping the new key in a release *before* the
 account rotates, keeping retired keys in the set.
 
+## Testing your integration
+
+Since the ML-DSA-87 switch every Tamga signature carries a FIPS 204 context string, so a test can no
+longer sign its own licence files with a general-purpose signature API. The **`TamgaTesting`**
+library product generates a throwaway ML-DSA-87 key and builds signed artefacts in the server's
+exact format, which this SDK's public verifiers accept. Add it to a **test** target only:
+
+```swift
+.testTarget(
+    name: "YourAppTests",
+    dependencies: [
+        "YourApp",
+        .product(name: "TamgaTesting", package: "tamga-swift"),
+    ]
+)
+```
+
+> **Test-only.** Never embed a test key's public half in a shipped build: anyone could then mint
+> licences your app would accept. Never use it with real customer data. `Tamga` does not link
+> `TamgaTesting`, so a production target that depends only on `Tamga` cannot contain it.
+
+```swift
+import Tamga
+import TamgaTesting
+import Testing
+
+@Test("the app accepts a licence file its tests signed themselves")
+func appAcceptsATestSignedLicenceFile() throws {
+    // A throwaway key. Its public half goes into the code under test as the
+    // trusted key set; it must never reach a shipped build.
+    let signer = try TestSigningKey()
+    let trustedKeys = [signer.signingKey]
+
+    // A minimal valid licence, with one field overridden.
+    let payload = TestLicensePayload(key: "TEST-KEY", entitlements: ["EXPORT"])
+    let pem = try signer.licenseFile(payload, encrypted: true)
+
+    let verified = try LicenseFile.parse(pem).verifyWithClaims(
+        signingKeys: trustedKeys, licenseKey: "TEST-KEY", now: payload.claims.issuedAt)
+    #expect(verified.license.entitlements == ["EXPORT"])
+}
+```
+
+What `TestSigningKey` provides, all of it verified by the SDK's own public entry points:
+
+- **The key:** `TestSigningKey()` (random) or `TestSigningKey(seed:)` (32 bytes, for a reproducible
+  public key); `publicKeySPKI`, `publicKeyBase64`, `kid`, `signingKey`; `sign(_:context:)` with a
+  `TestSigningContext`. `sign(_:rawContext:)` signs under any context, for negative tests only.
+  There is no way to import another private key, and nothing prints key material.
+- **Files:** `licenseFile(_:encrypted:)` and `machineFile(_:encryptedWithLicenseKey:)`, plain
+  (`base64+ml-dsa-87`) or encrypted (`aes-256-gcm+ml-dsa-87`), taking a `TestLicensePayload` or
+  `TestMachinePayload` whose every field is overridable (ids, `product_id`, `policy_id`,
+  entitlements, suspended, expiry, `extraAttributes`, and the signed `claims`: `iat`, `exp`, `jti`,
+  `kid`). The `rawPayload:` overloads sign JSON you supply, byte for byte.
+- **Offline proofs:** `offlineProof(_:)` from a `TestProofPayload` (or `offlineProof(rawPayload:)`).
+- **Signed validation replies:** `signedValidationResponse(body:for:)` answers the `URLRequest` your
+  `HTTPRequestPerforming` test double received (it reads the nonce, method, path and body), with a
+  `TestValidationPayload` as the body.
+- **Key sets:** `TestSigningKey.keySet(current:retired:)`, to test that files issued before a
+  rotation still verify.
+
+Signing is randomised, so two signatures over the same input differ: assert that something
+verifies, never that it equals a stored signature.
+
 ## Signatures (ML-DSA-87)
 
 Licence files, machine files, offline proofs and signed validation replies are all

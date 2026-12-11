@@ -22,7 +22,12 @@ import PackageDescription
 //                  -- see Sources/Tamga/Crypto/. No FFI boundary, no binary target.
 //   TamgaObjC   -- Objective-C interop target. Builds and links, but exports no
 //                  public interface yet.
-//   TamgaTests  -- Swift Testing (import Testing, NOT XCTest).
+//   TamgaTesting -- TEST-ONLY library product: a throwaway ML-DSA-87 signer and
+//                  builders for signed licence/machine files, proofs and replies.
+//                  Depends on Tamga, never the reverse; reaches the shared encoding
+//                  helpers through `package` access, not @testable.
+//   TamgaTests, TamgaTestingTests -- Swift Testing (import Testing, NOT XCTest).
+//                  The latter uses the public API only.
 //
 // Until 2026-08-12 this package instead bound to tamga-c (a Rust reference
 // implementation exposed through a C ABI) via a TamgaCore binaryTarget +
@@ -77,6 +82,10 @@ let package = Package(
     ],
     products: [
         .library(name: "Tamga", targets: ["Tamga"]),
+        // Test-only. Generates a throwaway ML-DSA-87 key and builds signed
+        // artefacts in the server's format. Add it to a TEST target only; it
+        // is deliberately not a dependency of `Tamga`.
+        .library(name: "TamgaTesting", targets: ["TamgaTesting"]),
     ] + objcProducts,
     dependencies: [
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
@@ -86,6 +95,33 @@ let package = Package(
             name: "Tamga",
             dependencies: [
                 .product(name: "Crypto", package: "swift-crypto"),
+            ]
+        ),
+        // Test-only signer. Depends on `Tamga` (never the reverse), reaching the
+        // encoding helpers it shares with the verifier through `package` access,
+        // not `@testable`, so it builds in a release configuration.
+        .target(
+            name: "TamgaTesting",
+            dependencies: [
+                "Tamga",
+                .product(name: "Crypto", package: "swift-crypto"),
+            ]
+        ),
+        // Exercises `TamgaTesting` through the public API only (no `@testable`),
+        // as an integrator's own test target would.
+        .testTarget(
+            name: "TamgaTestingTests",
+            dependencies: [
+                "Tamga",
+                "TamgaTesting",
+                .product(name: "Crypto", package: "swift-crypto"),
+            ],
+            resources: [
+                // The seed and public key of the shared ML-DSA-87 vector key,
+                // extracted byte for byte from Fixtures/Vectors/ml_dsa_vectors.json
+                // (produced by tamga-api's independent generator, never by this
+                // repo): the known answer for TestSigningKey(seed:).
+                .copy("Fixtures/seed-vector.json")
             ]
         ),
         .testTarget(

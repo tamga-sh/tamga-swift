@@ -6,9 +6,9 @@ import Foundation
 /// derives the AES key itself -- `Hkdf` owns both of the distinct,
 /// non-interchangeable derivations that feed this type
 /// (`deriveLicenseFileKey` and `deriveMachineFileKey`).
-enum AesGcmCipher {
+package enum AesGcmCipher {
     /// Standard AES-GCM nonce length in bytes.
-    static let nonceLength = 12
+    package static let nonceLength = 12
     /// Standard AES-GCM authentication tag length in bytes.
     static let tagLength = 16
 
@@ -50,7 +50,7 @@ enum AesGcmCipher {
     /// separate authentication tag. Any failure -- including CryptoKit's own
     /// (e.g. a wrong-length key) -- surfaces as `CipherError.malformedInput`,
     /// never a raw, untranslated CryptoKit error type.
-    static func seal(key: Data, nonce: Data, plaintext: Data) throws -> (ciphertext: Data, tag: Data) {
+    package static func seal(key: Data, nonce: Data, plaintext: Data) throws -> (ciphertext: Data, tag: Data) {
         let symmetricKey = SymmetricKey(data: key)
         guard let gcmNonce = try? AES.GCM.Nonce(data: nonce) else {
             throw CipherError.malformedInput
