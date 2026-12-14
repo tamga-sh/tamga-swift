@@ -1,0 +1,100 @@
+import Foundation
+
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
+
+/// Keeps the record in one file in a directory it owns.
+///
+/// A write goes to a temporary file in the same directory (`0600`), is synced and is renamed
+/// over the record, so an interrupted write leaves the previous record intact; the directory
+/// sync after the rename is best effort and never turns a write that landed into an error. A
+/// directory this backend creates is `0700`; one that already exists is never re-chmodded (its
+/// mode is the caller's). Leftover temporary files of an interrupted write are swept by the next
+/// `store`, but only those older than a minute, so a write in flight elsewhere is safe.
+///
+/// A read refuses a symbolic link, a file that is not regular and anything over 2 MiB
+/// (`TamgaOfflineError.stateTampered`). A directory or other non-regular entry at the state
+/// path is never deleted: `store` fails and names the path so the caller removes it.
+///
+/// There is no default directory on iOS: the application passes one (see
+/// `OfflineStateDirectory.default(accountId:productId:)`).
+public struct OfflineFileStateBackend: OfflineStateBackend {
+    static let fileName = "offline-state.bin"
+    static let tempPrefix = ".state-"
+    static let tempSuffix = ".tmp"
+    /// A sealed record is a few kilobytes: anything larger is not one.
+    static let maxFileBytes = 2 << 20
+    /// How old a leftover temporary file must be before `store` removes it.
+    static let staleTempSeconds = 60
+
+    /// The directory holding the record.
+    public let directory: String
+
+    let syncDirectory: @Sendable (String) throws -> Void
+
+    /// Creates a backend that stores its record in `directory`. Nothing is touched on disk
+    /// until the first `store`.
+    public init(directory: String) throws {
+        guard !directory.isEmpty else {
+            throw TamgaOfflineError.invalidConfiguration("the state directory is empty")
+        }
+        self.init(directory: directory, syncDirectory: Self.syncDirectoryBestEffort)
+    }
+
+    /// Test seam: lets a test make the directory sync fail.
+    init(directory: String, syncDirectory: @escaping @Sendable (String) throws -> Void) {
+        self.directory = directory
+        self.syncDirectory = syncDirectory
+    }
+
+    var path: String { directory + "/" + Self.fileName }
+
+    // MARK: - Load
+
+    public func load() throws -> Data? {
+        let descriptor = Self.openNoFollow(path)
+        guard descriptor >= 0 else {
+            switch errno {
+            case ENOENT, ENOTDIR: return nil
+            case ELOOP: throw TamgaOfflineError.stateTampered
+            default: throw Self.failure("read", errno)
+            }
+        }
+        defer { close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0 else { throw Self.failure("read", errno) }
+        guard (status.st_mode & S_IFMT) == S_IFREG, Int64(status.st_size) <= Self.maxFileBytes else {
+            throw TamgaOfflineError.stateTampered
+        }
+        return try Self.readAll(descriptor)
+    }
+
+    private static func openNoFollow(_ path: String) -> Int32 {
+        // O_NONBLOCK so that a FIFO planted at the path cannot hang the open.
+        open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    }
+
+    private static func readAll(_ descriptor: Int32) throws -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = read(descriptor, &buffer, buffer.count)
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw failure("read", errno)
+            }
+            if count == 0 { return data }
+            data.append(contentsOf: buffer[0..<count])
+            if data.count > maxFileBytes { throw TamgaOfflineError.stateTampered }
+        }
+    }
+
+    static func failure(_ action: String, _ code: Int32) -> TamgaOfflineError {
+        .stateBackend("could not \(action) the offline state: \(String(cString: strerror(code)))")
+    }
+}
