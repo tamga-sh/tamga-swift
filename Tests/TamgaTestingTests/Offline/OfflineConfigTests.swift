@@ -104,7 +104,8 @@ struct OfflineConfigTests {
             (.bundleRevoked, "OFFLINE_BUNDLE_REVOKED"), (.alreadyInstalled, "OFFLINE_ALREADY_INSTALLED"),
             (.receiptLimit, "OFFLINE_RECEIPT_LIMIT"), (.clockRollback(systemNow: 1, highWater: 2), "CLOCK_ROLLBACK"),
             (.stateTampered, "STATE_TAMPERED"), (.stateMissing, "STATE_MISSING"),
-            (.requestTooLarge(bytes: 2000), nil), (.invalidConfiguration("x"), nil), (.stateBackend("y"), nil)
+            (.requestTooLarge(bytes: 2000), "OFFLINE_REQUEST_TOO_LARGE"),
+            (.invalidConfiguration("x"), "OFFLINE_CONFIG_INVALID"), (.stateBackend("y"), nil)
         ]
         for (error, code) in cases {
             #expect(error.code == code)
