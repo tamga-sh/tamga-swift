@@ -38,4 +38,22 @@ struct OfflineEmptyStateTests {
         let fixture = try OfflineFixture()
         #expect(throws: TamgaOfflineError.stateMissing) { try fixture.activator.verifyInstalled() }
     }
+
+    @Test("refusals of an import take no lock: nothing is created for a bundle nobody asked for")
+    func importRefusalsTakeNoLock() throws {
+        let fixture = try OfflineFixture()
+        let request = try fixture.activator.createRequest(.activate)
+        let bundle = try fixture.answer(request)
+        let stranger = try OfflineFixture()
+        let other = try stranger.answer(stranger.activator.createRequest(.activate))
+        let locks = fixture.backend.lockCount
+        #expect(throws: TamgaOfflineError.bundleInvalid) { try fixture.activator.importBundle(other) }
+        let wrongNonce = try fixture.answer(request) { $0.requestNonce = "lYP3uVvmU9al0yT9aa_yUaYwokQp-qQKaDE1QcxuiWA" }
+        #expect(throws: TamgaOfflineError.nonceMismatch) { try fixture.activator.importBundle(wrongNonce) }
+        try fixture.activator.discardPending()
+        let afterDiscard = fixture.backend.lockCount
+        #expect(throws: TamgaOfflineError.noPendingRequest) { try fixture.activator.importBundle(bundle) }
+        #expect(fixture.backend.lockCount == afterDiscard)
+        #expect(afterDiscard == locks + 1)  // only the discard wrote
+    }
 }

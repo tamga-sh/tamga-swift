@@ -30,15 +30,19 @@ public protocol OfflineStateBackend: Sendable {
     /// by a slower writer that loaded the record before it. `body` calls `load()` and `store(_:)`
     /// of this same backend, so the lock must not be taken again inside them.
     ///
-    /// The default runs `body` with no locking at all, which is right only for a store one
-    /// activator owns. A store that several processes can reach must override it (the file
-    /// backend takes an exclusive `flock` on a sibling lock file; a keychain backend would use
-    /// its own mutex or a keychain transaction).
+    /// A backend that several processes (or several `OfflineActivator`s) can reach must really
+    /// exclude them: the file backend takes an exclusive `flock` on a sibling lock file, a
+    /// keychain backend would use its own mutex or a keychain transaction. A backend owned by one
+    /// activator and one process has nothing to exclude and says so explicitly by calling
+    /// `withoutCrossProcessLocking(_:)`; there is deliberately no default, so a custom backend
+    /// cannot lose updates by forgetting this requirement.
     func withExclusiveAccess<Result>(_ body: () throws -> Result) throws -> Result
 }
 
 extension OfflineStateBackend {
-    public func withExclusiveAccess<Result>(_ body: () throws -> Result) throws -> Result {
+    /// The explicit opt-out for `withExclusiveAccess`: runs `body` with no locking at all. Correct
+    /// only for a store that exactly one `OfflineActivator` in one process ever uses.
+    public func withoutCrossProcessLocking<Result>(_ body: () throws -> Result) rethrows -> Result {
         try body()
     }
 }

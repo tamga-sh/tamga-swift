@@ -8,8 +8,11 @@ import Synchronization
 /// start against a trusted time that cannot be moved backwards by changing the system clock.
 ///
 /// The methods are synchronous and safe to call from several threads of one process; they
-/// block on file I/O, so call them off the main actor. Two processes sharing one state store
-/// are not coordinated.
+/// block on file I/O, so call them off the main actor. Every update of the stored record is a
+/// read-modify-write inside the backend's `withExclusiveAccess`, so several activators or
+/// processes sharing one store (the file backend locks a sibling file) do not lose each other's
+/// updates; calls that write nothing take no lock. A custom `OfflineStateBackend` must provide
+/// that exclusion itself.
 ///
 /// Call `status()` at start-up instead of creating a new request: a request already waiting is
 /// shown again by `pendingRequest()`. `verifyInstalled()` runs an ML-DSA-87 verification of a

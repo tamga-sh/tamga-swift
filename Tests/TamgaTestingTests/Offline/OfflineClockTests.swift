@@ -137,4 +137,21 @@ struct OfflineClockTests {
         _ = try fixture.activator.importBundle(fixture.answer(request))
         #expect(try fixture.activator.status().state == .installed)
     }
+
+    @Test("a recovery that fails to store does not forget the in-process time mark")
+    func failedRecoveryKeepsTheMark() throws {
+        let fixture = try OfflineFixture()
+        _ = try fixture.activate()
+        let backup = try #require(fixture.backend.raw)
+        let start = fixture.clock.now
+        fixture.clock.advance(30)
+        _ = try fixture.activator.verifyInstalled()  // raises the in-process mark, stores nothing yet
+        try fixture.backend.overwrite(Data([1, 2, 3]))
+        fixture.backend.failStores()
+        #expect(throws: TamgaOfflineError.self) { try fixture.activator.createRequest(.activate) }
+        fixture.backend.failStores(false)
+        try fixture.backend.overwrite(backup)
+        fixture.clock.set(start + 30 - 301)
+        #expect(throws: TamgaOfflineError.self) { try fixture.activator.trustedNow() }
+    }
 }

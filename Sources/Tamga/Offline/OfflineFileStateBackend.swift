@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #elseif canImport(Musl)
 import Musl
+#else
+#error("the offline file backend needs Darwin, Glibc or Musl")
 #endif
 
 /// Keeps the record in one file in a directory it owns.
@@ -29,6 +31,11 @@ import Musl
 /// links, must be a regular file and is created `0600`. Waiting for the lock is bounded (10
 /// seconds), after which the call fails with a backend error; a file system that cannot lock
 /// (some network mounts) fails the same way instead of running unprotected.
+///
+/// The owner and mode of the lock and state files are not checked: in a directory other users
+/// can write to, another user could hold the lock or plant files to make calls fail (a denial of
+/// service, never a way to change the record). Keep the state directory private (`0700`, which is
+/// what this backend creates).
 ///
 /// There is no default directory on iOS: the application passes one (see
 /// `OfflineStateDirectory.default(accountId:productId:)`).
@@ -84,7 +91,9 @@ public struct OfflineFileStateBackend: OfflineStateBackend {
         guard descriptor >= 0 else {
             switch errno {
             case ENOENT, ENOTDIR: return nil
-            case ELOOP: throw TamgaOfflineError.stateTampered
+            // A symlink (ELOOP) or a socket / device that cannot be opened (ENXIO on Linux,
+            // EOPNOTSUPP on Darwin, ENODEV): the entry is not a record, which is tampering.
+            case ELOOP, ENXIO, EOPNOTSUPP, ENODEV: throw TamgaOfflineError.stateTampered
             default: throw Self.failure("read", errno)
             }
         }

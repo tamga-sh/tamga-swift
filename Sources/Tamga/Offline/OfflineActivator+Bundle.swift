@@ -24,6 +24,11 @@ extension OfflineActivator {
     public func importBundle(_ bundleText: String) throws -> VerifiedOffline {
         let opened = try openBundle(bundleText, liveOnly: true)
         let payload = opened.payload
+        // The refusals need no write, so they are decided on an unlocked read (nothing is created,
+        // no lock is taken); the lock is for the write, which re-checks everything on a fresh read.
+        let peeked = try locked { _ in try load() }
+        if peeked.hasTombstone(payload.meta.jti) { throw TamgaOfflineError.bundleRevoked }
+        try checkAgainstState(payload, record: peeked, sys: clock())
         return try mutating { mark in
             var record = try load()
             // Revoked first: a deactivated bundle replayed later must say so, not "no request".

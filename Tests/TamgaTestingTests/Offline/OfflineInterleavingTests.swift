@@ -145,6 +145,19 @@ struct OfflineReceiptLockTests {
         #expect(try fixture.activator.pendingReceipts().count == 1)
     }
 
+    @Test("re-showing a stale receipt that another activator clears meanwhile is stateMissing, not a crash")
+    func reshowAfterAConcurrentClear() throws {
+        let stale = try staleFixture()
+        let (fixture, other) = (stale.fixture, stale.other)
+        let jti = try #require(fixture.activator.pendingReceipts().first?.jti)
+        fixture.clock.advance(8 * 24 * 3600)  // stale again after the listing above re-made it
+        fixture.backend.afterLoad(number: fixture.backend.loadCount + 1) {
+            try? other.clearDeactivationReceipt(jti: jti)
+        }
+        #expect(throws: TamgaOfflineError.stateMissing) { try fixture.activator.createDeactivationReceipt() }
+        #expect(try fixture.activator.pendingReceipts().isEmpty)
+    }
+
     @Test("re-showing a stale receipt while another activator hands a seat back returns inside two seconds")
     func reshowAfterAConcurrentHandBack() throws {
         let stale = try staleFixture()

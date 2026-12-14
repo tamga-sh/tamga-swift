@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #elseif canImport(Musl)
 import Musl
+#else
+#error("the offline file backend needs Darwin, Glibc or Musl")
 #endif
 
 extension OfflineFileStateBackend {

@@ -579,7 +579,13 @@ let installed = try activator.importBundle(bundleText)
   `OFFLINE_NONCE_MISMATCH`); the licence- and machine-file checks inside a bundle throw the usual
   `TamgaCheckoutError` (`.expired`, `.productMismatch`, `.fingerprintMismatch`, ...). Anything wrong
   with a bundle before its signature has been verified is the single opaque
-  `OFFLINE_BUNDLE_INVALID`.
+  `OFFLINE_BUNDLE_INVALID`. `verifyInstalled()` throws `TamgaCheckoutError.expired`,
+  `clockRollback` or `bundleRevoked` when the licence can no longer be used: in the first two the
+  remedy is a renewal (`createRequest(.renew)`), in the last a new activation. The error enums are
+  exhaustive, like `TamgaCheckoutError`: a case added in a later release is a source-breaking
+  change for a `switch` without `default`. `createRequest(_:)` takes the same kind enum as the other
+  SDKs, and `.deactivate` there is refused with `invalidConfiguration` (use
+  `createDeactivationReceipt()`).
 - **Time.** Verification uses `max(system clock, highest time this device has seen)`. A system clock
   set back by more than `rollbackTolerance` (60 to 3600 seconds, default 300) is `CLOCK_ROLLBACK`;
   importing a fresh renewal is the way out of a clock that was once set far forward.
@@ -596,8 +602,12 @@ let installed = try activator.importBundle(bundleText)
   directory, atomically, refusing symbolic links and anything that is not a regular file.
   `OfflineStateDirectory.default(accountId:productId:)` gives the platform's usual place on macOS and
   Linux; **iOS has none, so pass a directory of your application's** (its Application Support
-  directory). For a stronger store implement `OfflineStateBackend` (two methods, `load` and `store`)
-  on top of the keychain; the SDK ships no keychain backend.
+  directory). For a stronger store implement `OfflineStateBackend` (`load`, `store` and
+  `withExclusiveAccess`, the last one required: it must keep two activators or processes from losing
+  each other's updates, or, for a store one activator in one process owns, say so explicitly by
+  calling `withoutCrossProcessLocking(_:)`) on top of the keychain; the SDK ships no keychain
+  backend. The state directory should be private (`0700`): ownership of the lock and state files is
+  not checked, so another user able to write there could only make calls fail.
 - **Tests.** `TamgaTesting` builds bundles in the server's format:
   `TestSigningKey.offlineBundle(TestOfflineBundleSpec(request: request.text))`.
 

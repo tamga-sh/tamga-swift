@@ -214,3 +214,10 @@ public struct OfflineCredentials: Sendable {
         self.fingerprint = fingerprint
     }
 }
+
+// Both values are secrets: no textual form (print, logs, the debugger) carries them.
+extension OfflineCredentials: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "OfflineCredentials(<redacted>)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+}

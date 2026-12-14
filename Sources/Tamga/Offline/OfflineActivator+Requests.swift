@@ -9,7 +9,8 @@ extension OfflineActivator {
     /// A renewal needs an installed bundle (`stateMissing` otherwise) and an activation is
     /// refused while one is installed (`alreadyInstalled`): renew it or deactivate it first, so a
     /// seat is never silently stranded. Deactivation has its own call,
-    /// `createDeactivationReceipt()`.
+    /// `createDeactivationReceipt()`: `kind` takes the same enum every SDK uses, but passing
+    /// `.deactivate` here is refused at run time with `invalidConfiguration`.
     ///
     /// Outstanding deactivation receipts are never touched, so a device can activate again while
     /// an old seat is still being released.
@@ -31,7 +32,11 @@ extension OfflineActivator {
         // Refusals and the idempotent re-show write nothing, so they never take the lock.
         if let existing = try requestWithoutWriting(kind) { return existing }
         return try mutating { mark in
-            var record = try loadForRequest(kind, mark: &mark)
+            let loaded = try loadForRequest(kind)
+            var record = loaded.record
+            // A recovery starts from a zero mark, but the in-process one is only replaced once the
+            // new record is stored: a recovery that fails must not forget what this process saw.
+            var working = loaded.recovered ? 0 : mark
             if kind == .activate, record.installed != nil { throw TamgaOfflineError.alreadyInstalled }
             let now = clock()
             if let pending = record.livePending(now: now), pending.kind == kind {
@@ -47,7 +52,8 @@ extension OfflineActivator {
             let text = try fields.encode()
             record.pending = OfflineStateRecord.Pending(
                 kind: kind, nonce: fields.nonce, digest: Self.digest(of: text), text: text, created: now)
-            try save(record, mark: &mark)
+            try save(record, mark: &working)
+            mark = working
             return showAgain(kind, text)
         }
     }
@@ -71,8 +77,10 @@ extension OfflineActivator {
         guard peeked.installed != nil else {
             // Nothing to write but a refresh of a stale receipt, and that may not even be stored.
             guard !peeked.receipts.isEmpty else { throw TamgaOfflineError.stateMissing }
-            let record = try receiptsRefreshed(peeked)
-            return showAgain(.deactivate, record.receipts[record.receipts.count - 1].text)
+            // The refreshed record was re-read under the lock: another activator may have cleared
+            // the receipt since the peek, which is the same answer as "none outstanding".
+            guard let last = try receiptsRefreshed(peeked).receipts.last else { throw TamgaOfflineError.stateMissing }
+            return showAgain(.deactivate, last.text)
         }
         guard peeked.receipts.count < OfflineStateRecord.maxReceipts else { throw TamgaOfflineError.receiptLimit }
         return try mutating { mark in
@@ -102,8 +110,8 @@ extension OfflineActivator {
     /// the pending one, and the refusals (`alreadyInstalled`, `stateMissing`). `nil` means the
     /// caller has to create and store one, under the lock.
     private func requestWithoutWriting(_ kind: OfflineRequestKind) throws -> OfflineRequest? {
-        try locked { mark in
-            let record = try loadForRequest(kind, mark: &mark)
+        try locked { _ in
+            let record = try loadForRequest(kind).record
             if kind == .activate, record.installed != nil { throw TamgaOfflineError.alreadyInstalled }
             if let pending = record.livePending(now: clock()), pending.kind == kind {
                 return showAgain(kind, pending.text)
@@ -169,13 +177,14 @@ extension OfflineActivator {
     }
 
     /// The record for a request; a damaged one is only forgiven for an activation (see
-    /// `createRequest`), where the in-process mark is reset as well.
-    private func loadForRequest(_ kind: OfflineRequestKind, mark: inout Int64) throws -> OfflineStateRecord {
+    /// `createRequest`); the caller resets the in-process mark once the new record is stored.
+    private func loadForRequest(
+        _ kind: OfflineRequestKind
+    ) throws -> (record: OfflineStateRecord, recovered: Bool) {
         do {
-            return try load()
+            return (try load(), false)
         } catch TamgaOfflineError.stateTampered where kind == .activate {
-            mark = 0
-            return OfflineStateRecord()
+            return (OfflineStateRecord(), true)
         }
     }
 
