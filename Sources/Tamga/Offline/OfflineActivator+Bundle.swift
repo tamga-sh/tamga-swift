@@ -18,6 +18,9 @@ extension OfflineActivator {
     /// Only a live (non-retired) key of the trusted set may have signed the bundle; one already
     /// installed is later accepted from any key of the set.
     ///
+    /// The receipts of deactivations of the bundle's own machine are dropped in the same write: the
+    /// machine is in service again, so a receipt for it must not reach the server.
+    ///
     /// The time used is `max(system clock, bundle iat)` and the stored time mark is set to it,
     /// even when that lowers it: importing a renewal is how a device recovers from a clock that
     /// was once set far forward (`clockRollback` at every start).
@@ -42,6 +45,10 @@ extension OfflineActivator {
                 licenseId: payload.data.attributes.licenseId, machineId: payload.data.attributes.machineId,
                 iat: payload.meta.iat, exp: verified.bundle.expiresAt)
             record.pending = nil
+            // A receipt says "this device has disabled itself"; an activate or renew bundle for the
+            // same machine makes that false, so it must no longer be deliverable (A40). Same locked
+            // write as the install; other machines' receipts stay.
+            record.receipts.removeAll { $0.machineId == payload.data.attributes.machineId }
             record.highWater = now
             try save(record, mark: &mark, resetMark: true)
             return verified

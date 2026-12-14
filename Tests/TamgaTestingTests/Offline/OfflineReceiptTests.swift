@@ -24,7 +24,7 @@ struct OfflineReceiptTests {
         let first = try fixture.activate()
         let firstReceipt = try fixture.activator.createDeactivationReceipt()
         fixture.clock.advance(10)
-        let second = try fixture.activate()
+        let second = try fixture.activate(machineId: OfflineFixture.machineId(1))
         let secondReceipt = try fixture.activator.createDeactivationReceipt()
 
         let receipts = try fixture.activator.pendingReceipts()
@@ -40,13 +40,46 @@ struct OfflineReceiptTests {
         #expect(try !fixture.activator.status().receiptOutstanding)
     }
 
+    @Test("importing an activate bundle for the same machine voids that machine's receipts (A40)")
+    func activateImportVoidsReceiptsOfThatMachine() throws {
+        let fixture = try OfflineFixture()
+        let first = try fixture.activate()
+        let released = try fixture.activator.createDeactivationReceipt()
+        #expect(try fixture.activator.pendingReceipts().map(\.request) == [released])
+        fixture.clock.advance(10)
+        // The server adopts the same machine for the new activation.
+        let second = try fixture.activate()
+        #expect(second.bundle.machineId == first.bundle.machineId)
+        #expect(try fixture.activator.pendingReceipts().isEmpty)
+        #expect(try !fixture.activator.status().receiptOutstanding)
+        // Stored, not only filtered on the way out: a restart sees the same.
+        #expect(try fixture.restarted().pendingReceipts().isEmpty)
+    }
+
+    @Test("importing a bundle leaves the receipts of other machines alone (A40)")
+    func importKeepsReceiptsOfOtherMachines() throws {
+        let fixture = try OfflineFixture()
+        let otherMachine = "01936f3e-0000-7000-8000-00000000b002"
+        let request = try fixture.activator.createRequest(.activate)
+        let other = try fixture.activator.importBundle(
+            fixture.answer(request) { $0.machineId = otherMachine })
+        let kept = try fixture.activator.createDeactivationReceipt()
+        fixture.clock.advance(10)
+        // The default machine is a different one: the other machine's receipt must survive.
+        let current = try fixture.activate()
+        #expect(current.bundle.machineId != other.bundle.machineId)
+        let receipts = try fixture.activator.pendingReceipts()
+        #expect(receipts.map(\.request) == [kept])
+        #expect(receipts.map(\.machineId) == [otherMachine])
+    }
+
     @Test("a device that activated again is installed with the old receipt still outstanding")
     func statusKeepsTheReceiptApart() throws {
         let fixture = try OfflineFixture()
         try fixture.activate()
         _ = try fixture.activator.createDeactivationReceipt()
         fixture.clock.advance(10)
-        try fixture.activate()
+        try fixture.activate(machineId: OfflineFixture.machineId(1))
         let status = try fixture.activator.status()
         #expect(status.state == .installed)
         #expect(status.receiptOutstanding)
@@ -66,12 +99,12 @@ struct OfflineReceiptTests {
     @Test("the seventeenth receipt is receiptLimit and leaves the installed bundle alone")
     func receiptLimit() throws {
         let fixture = try OfflineFixture()
-        for _ in 0..<16 {
-            try fixture.activate()
+        for number in 0..<16 {
+            try fixture.activate(machineId: OfflineFixture.machineId(number))
             _ = try fixture.activator.createDeactivationReceipt()
             fixture.clock.advance(1)
         }
-        try fixture.activate()
+        try fixture.activate(machineId: OfflineFixture.machineId(16))
         #expect(throws: TamgaOfflineError.receiptLimit) { try fixture.activator.createDeactivationReceipt() }
         #expect(try fixture.activator.status().state == .installed)
         _ = try fixture.activator.verifyInstalled()
