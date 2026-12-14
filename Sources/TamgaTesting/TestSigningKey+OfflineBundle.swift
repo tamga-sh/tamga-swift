@@ -59,7 +59,7 @@ extension TestSigningKey {
             TestFileDocument(
                 data: TestFileResource(id: resolved.claims.jti, type: "offline-bundles", attributes: attributes),
                 meta: TestFileMeta(
-                    iat: resolved.claims.issuedAt, exp: resolved.machine.claims.expiresAt,
+                    iat: resolved.claims.issuedAt, exp: resolved.claims.expiresAt,
                     jti: resolved.claims.jti, kid: resolved.claims.kid ?? kid)))
     }
 }
