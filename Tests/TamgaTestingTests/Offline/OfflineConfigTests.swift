@@ -5,7 +5,9 @@ import Testing
 
 @Suite("Offline activation: configuration")
 struct OfflineConfigTests {
-    private func rejects(_ configure: (inout OfflineConfig) -> Void, sourceLocation: SourceLocation = #_sourceLocation) {
+    private func rejects(
+        _ configure: (inout OfflineConfig) -> Void, sourceLocation: SourceLocation = #_sourceLocation
+    ) {
         #expect(throws: TamgaOfflineError.self, sourceLocation: sourceLocation) {
             try OfflineFixture(configure: configure)
         }

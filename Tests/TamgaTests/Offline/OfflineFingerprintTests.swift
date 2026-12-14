@@ -7,7 +7,8 @@ struct OfflineFingerprintTests {
     @Test("a hardware fingerprint carries the tamga-hw-v1 scheme and the label of its source")
     func hardware() {
         for source in FingerprintSource.allCases {
-            let fingerprint = OfflineFingerprint(HardwareFingerprint(value: String(repeating: "a", count: 64), source: source))
+            let hardware = HardwareFingerprint(value: String(repeating: "a", count: 64), source: source)
+            let fingerprint = OfflineFingerprint(hardware)
             #expect(fingerprint.scheme == "tamga-hw-v1")
             #expect(fingerprint.source == source.label)
             #expect(fingerprint.value.count == 64)

@@ -10,10 +10,9 @@ struct OfflineStateTests {
         let fixture = try OfflineFixture()
         try fixture.activate()
         let raw = try #require(fixture.backend.raw)
-        let text = String(decoding: raw, as: UTF8.self)
-        #expect(!text.contains(OfflineFixture.licenseKey))
-        #expect(!text.contains("BEGIN TAMGA"))
-        #expect(!text.contains("installed"))
+        for needle in [OfflineFixture.licenseKey, "BEGIN TAMGA", "installed"] {
+            #expect(raw.range(of: Data(needle.utf8)) == nil)
+        }
     }
 
     @Test("every single flipped bit of the record is stateTampered")
