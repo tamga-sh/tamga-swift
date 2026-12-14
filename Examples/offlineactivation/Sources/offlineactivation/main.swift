@@ -78,8 +78,8 @@ func run() throws {
         let verified = try activator.importBundle(String(contentsOfFile: path, encoding: .utf8))
         print("installed bundle \(verified.bundle.jti), expires \(verified.bundle.expiresAt.map(String.init) ?? "never")")
     case "verify":
-        let verified = try activator.verifyInstalled()
-        print("licence \(verified.license.license.id) verified at trusted time \(try activator.trustedNow())")
+        _ = try activator.verifyInstalled()
+        print("licence verified")
     case "deactivate":
         try write(activator.createDeactivationReceipt())
     default:
