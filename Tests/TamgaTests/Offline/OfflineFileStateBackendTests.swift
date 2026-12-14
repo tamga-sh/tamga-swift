@@ -188,7 +188,9 @@ struct OfflineFileStateBackendTests {
 
     @Test("a socket at the state path is tampering on load and is never deleted by store")
     func socketAtTheStatePath() throws {
-        let dir = try scratch()
+        // A socket path must fit sockaddr_un.sun_path (104 bytes on Darwin), which the per-user
+        // temporary directory there does not: use a short one.
+        let dir = "/tmp/tg-" + UUID().uuidString.prefix(8).lowercased()
         defer { cleanup(dir) }
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let path = dir + "/" + OfflineFileStateBackend.fileName
@@ -204,6 +206,7 @@ struct OfflineFileStateBackendTests {
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8CString)
         withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            #expect(bytes.count <= buffer.count, "socket path too long")
             for (index, byte) in bytes.enumerated() where index < buffer.count {
                 buffer[index] = UInt8(bitPattern: byte)
             }
