@@ -559,6 +559,19 @@ on `os(Linux)` so its fixture tests run on macOS too. Rules that must not be und
   parameter, so the public initialiser's signature did not change (the API-diff tool flags a changed
   one).
 
+## Offline activation (module 21)
+
+`Sources/Tamga/Offline/` and `docs/plans/21-offline-activation.md` (+ `.amendments.md`) in tamga-api are the spec; `docs/sdk.md` section 19 is the wire contract. The public surface is `OfflineActivator` (synchronous, `Mutex`-guarded), `OfflineConfig`, `OfflineStateBackend` (+ `OfflineMemoryStateBackend`, `OfflineFileStateBackend`), `OfflineStateDirectory`, `OfflineRequest`, `OfflineStatus`, `OfflineReceipt`, `VerifiedOffline` and `TamgaOfflineError`.
+
+- **`TamgaOfflineError` is separate from `TamgaCheckoutError` on purpose** (the latter is a public exhaustive enum: a new case is a source break). Offline rules throw the former; the licence/machine-file checks inside a bundle pass through as the latter.
+- **Order is the security property.** `OfflineBundle.open` verifies the ML-DSA-87 signature (context `tamga/offline-bundle/v1`) over the exact `enc` bytes before anything inside is decoded, and every failure up to and including shape is the payload-free `.bundleInvalid`. `importBundle` then runs: tombstone, pending request (live: not older than 30 days, not more than 300 s in the future), nonce/digest, installed-bundle rules, issue-time skew, pair verification, atomic store. Do not reorder.
+- **State record** (`OfflineStateRecord`, `OfflineStateSealer`): AES-256-GCM, key = HKDF over licence key, account, product, fingerprint; AAD `tamga-offline-state/v1`. Its JSON layout is private to this SDK. It stops third parties, not the licence holder (README states the residual).
+- **Receipts** are a list (max 16); one older than 7 days is re-minted when shown (A21). Pending activate/renew requests are never re-minted.
+- **File backend**: tamper checks use the opened handle only (`O_NOFOLLOW|O_NONBLOCK`, `fstat`), never an earlier `lstat`: a concurrent legitimate rename-over must not read as tampering (A22).
+- **Vectors** in `Tests/TamgaTests/Fixtures/Offline/` are copies (`PROVENANCE.md` records source commits and hashes; `OfflineVectorProvenanceTests` pins them). Never regenerate; ML-DSA signing is randomised so they are verify-only. `server-minted/` is vendored from tamga-rust, byte for byte.
+- `TamgaTesting` builds bundles: `TestSigningKey.offlineBundle(TestOfflineBundleSpec(request:))`.
+- Lint gotchas met here: `nesting` (types nest one level: use the snake-case key strategy instead of nested `CodingKeys`), `large_tuple` (more than 2 members), `optional_data_string_conversion`.
+
 ## Testing
 
 - Swift Testing (`import Testing`), **not XCTest** — this is a deliberate convention for this
