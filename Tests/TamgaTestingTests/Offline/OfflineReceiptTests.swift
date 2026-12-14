@@ -110,3 +110,98 @@ struct OfflineReceiptTests {
         #expect((object["machine"] as? [String: Any])?.isEmpty == true)
     }
 }
+
+@Suite("Offline activation: receipt freshness and future-dated requests")
+struct OfflineFreshnessTests {
+    private static let week: Int64 = 7 * 24 * 3600
+
+    @Test("a receipt shown again within seven days is the same request, and exposes its creation time")
+    func freshReceiptIsStable() throws {
+        let fixture = try OfflineFixture()
+        try fixture.activate()
+        let created = fixture.clock.now
+        let receipt = try fixture.activator.createDeactivationReceipt()
+        fixture.clock.advance(Self.week)
+        let listed = try #require(fixture.activator.pendingReceipts().first)
+        #expect(listed.request == receipt)
+        #expect(listed.createdAt == created)
+        #expect(try fixture.activator.createDeactivationReceipt() == receipt)
+    }
+
+    @Test("a receipt older than seven days is re-minted when listed, keeping its jti and ids")
+    func staleReceiptIsReminted() throws {
+        let fixture = try OfflineFixture()
+        let installed = try fixture.activate()
+        let original = try fixture.activator.createDeactivationReceipt()
+        fixture.clock.advance(Self.week + 1)
+        let listed = try #require(fixture.activator.pendingReceipts().first)
+        #expect(listed.request.text != original.text)
+        #expect(listed.jti == installed.bundle.jti)
+        #expect(listed.licenseId == installed.bundle.licenseId)
+        #expect(listed.machineId == installed.bundle.machineId)
+        #expect(listed.createdAt == fixture.clock.now)
+        let object = try OfflineFlowTests.payload(of: listed.request.text)
+        #expect(object["kind"] as? String == "deactivate")
+        #expect(object["iat"] as? Int64 == fixture.clock.now)
+        // Stored: a restart shows the re-minted one, not another.
+        #expect(try fixture.restarted().pendingReceipts().first?.request == listed.request)
+    }
+
+    @Test("with nothing installed a stale receipt is re-minted by createDeactivationReceipt too")
+    func staleReceiptRemintedOnReshow() throws {
+        let fixture = try OfflineFixture()
+        try fixture.activate()
+        let original = try fixture.activator.createDeactivationReceipt()
+        fixture.clock.advance(Self.week + 1)
+        let again = try fixture.activator.createDeactivationReceipt()
+        #expect(again.text != original.text)
+        #expect(try fixture.activator.createDeactivationReceipt() == again)
+        #expect(try fixture.activator.pendingReceipts().count == 1)
+    }
+
+    @Test("a receipt that cannot be re-stored fails instead of showing a stale request")
+    func reshowFailsClosedWhenStoreFails() throws {
+        let fixture = try OfflineFixture()
+        try fixture.activate()
+        _ = try fixture.activator.createDeactivationReceipt()
+        fixture.clock.advance(Self.week + 1)
+        fixture.backend.failStores()
+        #expect(throws: TamgaOfflineError.self) { try fixture.activator.pendingReceipts() }
+    }
+
+    @Test("a pending activation older than seven days is not re-minted")
+    func pendingIsNotReminted() throws {
+        let fixture = try OfflineFixture()
+        let request = try fixture.activator.createRequest(.activate)
+        fixture.clock.advance(Self.week + 1)
+        #expect(try fixture.activator.pendingRequest() == request)
+        #expect(try fixture.activator.importBundle(fixture.answer(request)).bundle.kind == .activate)
+    }
+
+    @Test("a request made while the clock ran ahead is not live once the clock is back")
+    func futureDatedPendingIsNotLive() throws {
+        let fixture = try OfflineFixture()
+        fixture.clock.advance(10_000)
+        let ahead = try fixture.activator.createRequest(.activate)
+        fixture.clock.advance(-10_000)
+        #expect(throws: TamgaOfflineError.noPendingRequest) { try fixture.activator.pendingRequest() }
+        #expect(throws: TamgaOfflineError.noPendingRequest) {
+            try fixture.activator.importBundle(fixture.answer(ahead))
+        }
+        #expect(try fixture.activator.status().state == .none)
+        let replacement = try fixture.activator.createRequest(.activate)
+        #expect(replacement.text != ahead.text)
+        #expect(try fixture.activator.importBundle(fixture.answer(replacement)).bundle.kind == .activate)
+    }
+
+    @Test("a request created 300 seconds ahead is still live, 301 is not")
+    func futureSkewBoundary() throws {
+        let fixture = try OfflineFixture()
+        fixture.clock.advance(300)
+        let request = try fixture.activator.createRequest(.activate)
+        fixture.clock.advance(-300)
+        #expect(try fixture.activator.pendingRequest() == request)
+        fixture.clock.advance(-1)
+        #expect(throws: TamgaOfflineError.noPendingRequest) { try fixture.activator.pendingRequest() }
+    }
+}

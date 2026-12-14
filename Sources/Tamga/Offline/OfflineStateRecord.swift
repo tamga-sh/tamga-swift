@@ -9,6 +9,12 @@ struct OfflineStateRecord: Codable, Equatable {
     static let maxReceipts = 16
     /// How long a request waits for its bundle: the server's own freshness window.
     static let pendingMaxAgeSeconds: Int64 = 30 * 24 * 3600
+    /// How far ahead of the trusted time a request's `created` may lie before it is dead: a
+    /// request made while the clock ran ahead must not block every later import.
+    static let pendingFutureSkewSeconds: Int64 = 300
+    /// A receipt shown again after this long is re-minted: the server refuses requests older
+    /// than 30 days.
+    static let receiptMaxAgeSeconds: Int64 = 7 * 24 * 3600
 
     /// The activation or renewal request waiting for its answer, kept whole so it can be shown
     /// again after a restart.
@@ -60,7 +66,8 @@ struct OfflineStateRecord: Codable, Equatable {
 
     /// The pending request unless it has waited longer than the server accepts one for.
     func livePending(now: Int64) -> Pending? {
-        guard let pending, now - pending.created <= Self.pendingMaxAgeSeconds else { return nil }
+        guard let pending, now - pending.created <= Self.pendingMaxAgeSeconds,
+              pending.created - now <= Self.pendingFutureSkewSeconds else { return nil }
         return pending
     }
 

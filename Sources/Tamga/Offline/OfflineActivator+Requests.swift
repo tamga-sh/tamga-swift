@@ -60,16 +60,16 @@ extension OfflineActivator {
     /// would strand its seat: deactivate, activate again and deactivate again gives two receipts,
     /// both in `pendingReceipts()`, each until its `clearDeactivationReceipt(jti:)`. At most 16
     /// wait at once; one more is `receiptLimit` and leaves the installed bundle alone. With
-    /// nothing installed the most recent outstanding receipt is returned again, and with no
-    /// receipt either it is `stateMissing`. A renewal still pending is dropped, since nothing is
+    /// nothing installed the most recent outstanding receipt is returned again (made again first
+    /// when it is older than seven days, see `pendingReceipts()`), and with no receipt either it is
+    /// `stateMissing`. A renewal still pending is dropped, since nothing is
     /// left to renew.
     public func createDeactivationReceipt() throws -> OfflineRequest {
         try locked { mark in
             var record = try load()
             guard let installed = record.installed else {
-                guard let last = record.receipts.last else {
-                    throw TamgaOfflineError.stateMissing
-                }
+                if try refreshStaleReceipts(&record, now: clock()) { try save(record, mark: &mark) }
+                guard let last = record.receipts.last else { throw TamgaOfflineError.stateMissing }
                 return showAgain(.deactivate, last.text)
             }
             guard record.receipts.count < OfflineStateRecord.maxReceipts else {
@@ -90,6 +90,23 @@ extension OfflineActivator {
             try save(record, mark: &mark)
             return showAgain(.deactivate, text)
         }
+    }
+
+    /// Makes every receipt older than seven days again: a fresh nonce and time, the same `jti`,
+    /// licence and machine. Returns whether anything changed (the caller stores the record).
+    func refreshStaleReceipts(_ record: inout OfflineStateRecord, now: Int64) throws -> Bool {
+        var changed = false
+        for index in record.receipts.indices {
+            let receipt = record.receipts[index]
+            guard now - receipt.created > OfflineStateRecord.receiptMaxAgeSeconds else { continue }
+            let fields = try makeFields(
+                kind: .deactivate, licenseId: receipt.licenseId, machineId: receipt.machineId,
+                machine: OfflineMachineInfo(), now: now)
+            record.receipts[index].text = try fields.encode()
+            record.receipts[index].created = now
+            changed = true
+        }
+        return changed
     }
 
     /// The record for a request; a damaged one is only forgiven for an activation (see

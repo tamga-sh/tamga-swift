@@ -47,14 +47,18 @@ extension OfflineActivator {
         }
     }
 
-    /// Every deactivation receipt still waiting to be delivered, oldest first, exactly as
-    /// created. Empty when none is.
+    /// Every deactivation receipt still waiting to be delivered, oldest first. Empty when none
+    /// is. A receipt older than seven days is made again before it is returned (same bundle,
+    /// fresh nonce and time) and stored, so none is ever shown stale; if that cannot be stored
+    /// the call fails.
     public func pendingReceipts() throws -> [OfflineReceipt] {
-        try locked { _ in
-            try load().receipts.map { receipt in
+        try locked { mark in
+            var record = try load()
+            if try refreshStaleReceipts(&record, now: clock()) { try save(record, mark: &mark) }
+            return record.receipts.map { receipt in
                 OfflineReceipt(
                     request: showAgain(.deactivate, receipt.text), jti: receipt.jti,
-                    licenseId: receipt.licenseId, machineId: receipt.machineId)
+                    licenseId: receipt.licenseId, machineId: receipt.machineId, createdAt: receipt.created)
             }
         }
     }

@@ -35,6 +35,10 @@ public struct OfflineReceipt: Sendable, Equatable {
     public let jti: String
     public let licenseId: String
     public let machineId: String
+    /// When this receipt request was made, in Unix seconds. A receipt older than seven days is
+    /// made again (fresh nonce and time, same bundle) whenever it is shown, because the server
+    /// refuses requests older than 30 days.
+    public let createdAt: Int64
 }
 
 /// The envelope data of a verified bundle.
