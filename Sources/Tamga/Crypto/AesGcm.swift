@@ -64,7 +64,9 @@ package enum AesGcmCipher {
         guard let gcmNonce = try? AES.GCM.Nonce(data: nonce) else {
             throw CipherError.malformedInput
         }
-        guard let sealedBox = try? AES.GCM.seal(plaintext, using: symmetricKey, nonce: gcmNonce, authenticating: aad) else {
+        guard let sealedBox = try? AES.GCM.seal(
+            plaintext, using: symmetricKey, nonce: gcmNonce, authenticating: aad)
+        else {
             throw CipherError.malformedInput
         }
         return (sealedBox.ciphertext, sealedBox.tag)
