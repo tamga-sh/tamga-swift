@@ -146,10 +146,18 @@ struct OfflineFixture {
         return try signer.offlineBundle(spec)
     }
 
-    /// Activates and returns the verified result.
+    /// A machine id other than the default one. An activate or renew import voids the receipts of
+    /// its own machine (A40), so a test that wants several receipts to coexist activates a
+    /// different machine each time.
+    static func machineId(_ number: Int) -> String {
+        "01936f3e-0000-7000-8000-" + String(format: "%012x", 0xf000 + number)
+    }
+
+    /// Activates and returns the verified result; `machineId` is the machine the server adopts
+    /// (the default one when `nil`).
     @discardableResult
-    func activate() throws -> VerifiedOffline {
+    func activate(machineId: String? = nil) throws -> VerifiedOffline {
         let request = try activator.createRequest(.activate)
-        return try activator.importBundle(answer(request))
+        return try activator.importBundle(answer(request) { if let machineId { $0.machineId = machineId } })
     }
 }

@@ -2,11 +2,12 @@ import Foundation
 
 /// Why an offline-activation step failed.
 ///
-/// Every case but `invalidConfiguration`, `requestTooLarge` and `stateBackend` has a cross-SDK
-/// name (`code`) that never travels on the wire. The licence- and machine-file checks a bundle
-/// goes through are **not** wrapped: `importBundle` and `verifyInstalled` throw the existing
-/// `TamgaCheckoutError` for those (`.expired`, `.productMismatch`, `.fingerprintMismatch`,
-/// `.fileNotYetValid`, `.licenseSuspended`, ...), exactly as the file verifiers do.
+/// Every case but `stateBackend` has a cross-SDK name (`code`) that never travels on the wire.
+/// No local failure uses the server's own wire code `OFFLINE_REQUEST_INVALID`. The licence- and
+/// machine-file checks a bundle goes through are **not** wrapped: `importBundle` and
+/// `verifyInstalled` throw the existing `TamgaCheckoutError` for those (`.expired`,
+/// `.productMismatch`, `.fingerprintMismatch`, `.fileNotYetValid`, `.licenseSuspended`, ...),
+/// exactly as the file verifiers do.
 public enum TamgaOfflineError: Error, Equatable, Sendable {
     /// `OFFLINE_BUNDLE_INVALID`: the bundle is not a genuine bundle for this build. Its format,
     /// `alg`, signature, signing key and payload shape all land here, with one fixed message, so
@@ -40,10 +41,11 @@ public enum TamgaOfflineError: Error, Equatable, Sendable {
     /// `STATE_MISSING`: nothing the call needs is stored (no installed bundle to verify, renew
     /// or deactivate, no receipt to show). Recovery is a new activation request.
     case stateMissing
-    /// The request would exceed the 1536-byte limit of the `tor1` format.
+    /// `OFFLINE_REQUEST_TOO_LARGE`: the request would exceed the 1536-byte limit of the `tor1`
+    /// format.
     case requestTooLarge(bytes: Int)
-    /// The configuration, an option or a request input is not acceptable. Names the problem,
-    /// never a value.
+    /// `OFFLINE_CONFIG_INVALID`: the configuration, an option or a request input is not
+    /// acceptable. Names the problem, never a value.
     case invalidConfiguration(String)
     /// The state backend failed to read or write. Names the problem, never the stored bytes.
     case stateBackend(String)
@@ -61,7 +63,9 @@ public enum TamgaOfflineError: Error, Equatable, Sendable {
         case .clockRollback: return "CLOCK_ROLLBACK"
         case .stateTampered: return "STATE_TAMPERED"
         case .stateMissing: return "STATE_MISSING"
-        case .requestTooLarge, .invalidConfiguration, .stateBackend: return nil
+        case .requestTooLarge: return "OFFLINE_REQUEST_TOO_LARGE"
+        case .invalidConfiguration: return "OFFLINE_CONFIG_INVALID"
+        case .stateBackend: return nil
         }
     }
 }
@@ -90,9 +94,9 @@ extension TamgaOfflineError: LocalizedError {
         case .stateMissing:
             return "STATE_MISSING: there is no offline activation on this device."
         case .requestTooLarge(let bytes):
-            return "The offline request is \(bytes) bytes; the limit is 1536."
+            return "OFFLINE_REQUEST_TOO_LARGE: the offline request is \(bytes) bytes; the limit is 1536."
         case .invalidConfiguration(let reason):
-            return "Invalid offline activation input: \(reason)."
+            return "OFFLINE_CONFIG_INVALID: invalid offline activation input: \(reason)."
         case .stateBackend(let reason):
             return "The offline state backend failed: \(reason)."
         }

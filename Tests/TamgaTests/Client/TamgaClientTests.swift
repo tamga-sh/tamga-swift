@@ -315,4 +315,21 @@ struct TamgaClientTests {
         #expect(request?.httpMethod == "DELETE")
         #expect(request?.url?.path == "/v1/accounts/acct-123/machines/mach-1")
     }
+
+    @Test("deleteMachine surfaces 422 TRANSFER_LIMIT_EXCEEDED and does not read it as a limit verdict")
+    func deleteMachineSurfacesTransferLimit() async throws {
+        let performer = MockPerformer()
+        await performer.enqueue(status: 422, body: """
+        {"errors":[{"code":"TRANSFER_LIMIT_EXCEEDED","status":"422","detail":"transfer limit reached"}]}
+        """)
+
+        do {
+            try await TamgaClient.mocked(performer).deleteMachine("mach-1")
+            Issue.record("expected deleteMachine to throw")
+        } catch let error as TamgaError {
+            #expect(error.apiCode == TamgaAPIErrorCode.transferLimitExceeded)
+            #expect(error.apiCode == "TRANSFER_LIMIT_EXCEEDED")
+            #expect(error.overLimitMeta == nil)
+        }
+    }
 }

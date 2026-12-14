@@ -39,6 +39,12 @@ extension TamgaClient {
 
     /// Deletes a machine, freeing its seat.
     ///
+    /// With a licence-key credential this is a seat transfer and can be refused with `422`
+    /// `TRANSFER_LIMIT_EXCEEDED` (`TamgaAPIErrorCode.transferLimitExceeded`) once the policy's
+    /// `max_transfers_per_year` is reached: the machine and its seat stay, and the error is
+    /// thrown as it is, never swallowed. An activation's own rollback of a machine that was never
+    /// used is not charged.
+    ///
     /// **Not scoped to the caller's own licence.** A licence-key credential
     /// holds `machine.delete` and is in the permitted role set, and no machine
     /// route applies a licence-scope check, so this can delete any machine in

@@ -572,6 +572,13 @@ let installed = try activator.importBundle(bundleText)
   receipt the customer carries to the page to free the seat. Receipts are a list
   (`pendingReceipts()`, `clearDeactivationReceipt(jti:)`), at most 16; one older than seven days is
   made again whenever it is shown, because the server refuses requests older than 30 days.
+  Importing an activate or renew bundle for the same machine removes that machine's pending receipts
+  (the device is in service again, so "this device has disabled itself" is no longer true); receipts
+  of other machines stay.
+- **A receipt the server will never accept is dead: clear it.** When the page or the API answers a
+  receipt with `404` (the seat is already gone) or another non-retryable `4xx`, deliver it no more
+  and call `clearDeactivationReceipt(jti:)` for it. Receipts you do not clear count toward the
+  16-receipt cap, and at the cap the next `createDeactivationReceipt()` is `OFFLINE_RECEIPT_LIMIT`.
 - A pending activation or renewal request waits 30 days. `createRequest` is idempotent while one
   waits (the same text comes back), `discardPending()` drops it. Call `status()` first instead of
   creating a new request on every launch.
@@ -586,6 +593,26 @@ let installed = try activator.importBundle(bundleText)
   change for a `switch` without `default`. `createRequest(_:)` takes the same kind enum as the other
   SDKs, and `.deactivate` there is refused with `invalidConfiguration` (use
   `createDeactivationReceipt()`).
+- **Recovery.** What to do when a step fails:
+
+  | Error | Meaning | Do this |
+  |---|---|---|
+  | `OFFLINE_REQUEST_EXPIRED` (page or server `422`) | the request is more than 30 days old | `discardPending()`, then `createRequest(...)` again |
+  | `OFFLINE_REPLAY_EXPIRED` (page or server `422`), or `importBundle` throws `TamgaCheckoutError.expired` for a bundle that has already run out | the request was answered before, but the bundle issued for it has expired | `discardPending()`, then create a new request and bring a new bundle |
+  | `TamgaCheckoutError.fileNotYetValid` (`FILE_NOT_YET_VALID`) on `importBundle` | the device clock is more than 60 s behind real time, so a freshly issued bundle is dated in its future | correct the device clock, then import the same bundle again (a replay of the request returns the same bundle) |
+  | `OFFLINE_RECEIPT_LIMIT` | 16 receipts are waiting | deliver them, or `clearDeactivationReceipt(jti:)` the ones the server refused for good |
+  | `OFFLINE_REQUEST_TOO_LARGE` | a built request is over 1536 bytes (local only) | shorten `machine.name`, `hostname` or `platform` |
+  | `OFFLINE_CONFIG_INVALID` | a configuration or request field is not acceptable (local only) | fix the named field; the error never carries the value |
+
+  `OFFLINE_REQUEST_TOO_LARGE` and `OFFLINE_CONFIG_INVALID` are raised on the device and never sent
+  by the server; no local failure uses the server's own `OFFLINE_REQUEST_INVALID`.
+  `FINGERPRINT_MISMATCH` is likewise the server's `422` for a deactivation whose fingerprint differs
+  from the machine's, with the same meaning as on a bundle import.
+- **Online deactivation can be refused too.** `TamgaClient.deleteMachine(_:)` with a licence key is a
+  seat transfer: once the policy's `max_transfers_per_year` is reached it throws `422`
+  `TRANSFER_LIMIT_EXCEEDED` (`TamgaAPIErrorCode.transferLimitExceeded`, on `TamgaError.apiCode`), the
+  machine keeps its seat, and the vendor must raise the limit or free the seat. The offline
+  deactivation receipt hits the same limit at the page.
 - **Time.** Verification uses `max(system clock, highest time this device has seen)`. A system clock
   set back by more than `rollbackTolerance` (60 to 3600 seconds, default 300) is `CLOCK_ROLLBACK`;
   importing a fresh renewal is the way out of a clock that was once set far forward.
@@ -598,8 +625,9 @@ let installed = try activator.importBundle(bundleText)
   fails naming the path for you to remove.
 - **Several processes** may share one state directory: every update holds an exclusive lock on
   `offline-state.lock` next to the record, so none loses another's deactivation.
-- **Where the state lives.** `OfflineFileStateBackend(directory:)` writes a `0600` file in a `0700`
-  directory, atomically, refusing symbolic links and anything that is not a regular file.
+- **Where the state lives.** `OfflineFileStateBackend(directory:)` writes a `0600` file named
+  `offline-state-swift-v1.bin` in a `0700` directory (each SDK has its own name, so two SDKs sharing
+  a directory for the same account and product do not read each other's record), atomically, refusing symbolic links and anything that is not a regular file.
   `OfflineStateDirectory.default(accountId:productId:)` gives the platform's usual place on macOS and
   Linux; **iOS has none, so pass a directory of your application's** (its Application Support
   directory). For a stronger store implement `OfflineStateBackend` (`load`, `store` and

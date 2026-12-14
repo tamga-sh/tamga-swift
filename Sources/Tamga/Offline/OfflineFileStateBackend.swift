@@ -40,7 +40,9 @@ import Musl
 /// There is no default directory on iOS: the application passes one (see
 /// `OfflineStateDirectory.default(accountId:productId:)`).
 public struct OfflineFileStateBackend: OfflineStateBackend {
-    static let fileName = "offline-state.bin"
+    /// Per SDK (`offline-state-<sdk>-v1.bin`): two SDKs sharing a directory must not open each
+    /// other's record, which they would authenticate and then misparse.
+    static let fileName = "offline-state-swift-v1.bin"
     static let lockFileName = "offline-state.lock"
     static let tempPrefix = ".state-"
     static let tempSuffix = ".tmp"

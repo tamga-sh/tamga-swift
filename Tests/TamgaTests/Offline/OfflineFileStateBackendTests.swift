@@ -38,6 +38,15 @@ struct OfflineFileStateBackendTests {
         #expect(names == [OfflineFileStateBackend.fileName])
     }
 
+    @Test("the default file name is this SDK's own and is pinned (A43)")
+    func defaultFileNameIsPerSDK() throws {
+        #expect(OfflineFileStateBackend.fileName == "offline-state-swift-v1.bin")
+        let dir = try scratch()
+        defer { cleanup(dir) }
+        try OfflineFileStateBackend(directory: dir).store(Data([1]))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir) == ["offline-state-swift-v1.bin"])
+    }
+
     @Test("the directory is created 0700 with its parents and the file 0600")
     func permissions() throws {
         let parent = try scratch()

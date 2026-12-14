@@ -36,7 +36,7 @@ struct OfflineInterleavingTests {
         _ = try fixture.activator.createDeactivationReceipt()
         fixture.clock.advance(10)
         let request = try other.createRequest(.activate)
-        _ = try other.importBundle(fixture.answer(request))
+        _ = try other.importBundle(fixture.answer(request) { $0.machineId = OfflineFixture.machineId(1) })
         _ = try other.createDeactivationReceipt()
         #expect(try fixture.activator.pendingReceipts().count == 2)
         #expect(try other.pendingReceipts().count == 2)
@@ -180,7 +180,7 @@ struct OfflineReceiptLockTests {
         // Activate again and hand the new seat back from the other activator, between the first
         // activator's unlocked read and its locked re-load.
         let request = try other.createRequest(.activate)
-        let bundle = try fixture.answer(request)
+        let bundle = try fixture.answer(request) { $0.machineId = OfflineFixture.machineId(1) }
         fixture.backend.afterLoad(number: fixture.backend.loadCount + 1) {
             _ = try? other.importBundle(bundle)
             _ = try? other.createDeactivationReceipt()

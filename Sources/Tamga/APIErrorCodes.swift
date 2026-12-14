@@ -50,6 +50,17 @@ public enum TamgaAPIErrorCode {
     /// Equivalent to validation's `TOO_MANY_PROCESSES`.
     public static let tooManyProcesses = "TOO_MANY_PROCESSES"
 
+    // MARK: Seat-transfer limit (HTTP 422)
+
+    /// `DELETE /machines/{id}` by a licence-key credential refused: the policy's
+    /// `max_transfers_per_year` is reached (`0` refuses every licence-key deactivation).
+    /// `deleteMachine(_:)` throws it as `TamgaError.apiCode`; it is never swallowed, and the
+    /// machine, with its seat, stays. Deleting a machine that was created minutes ago and never
+    /// used (an activation rolling itself back) is not charged and does not raise it. The vendor
+    /// raises the limit or removes the seat with a vendor credential, which is never counted.
+    /// The offline equivalent is a deactivation receipt the page refuses with the same code.
+    public static let transferLimitExceeded = "TRANSFER_LIMIT_EXCEEDED"
+
     // MARK: Entitlement meter limit (HTTP 422)
 
     /// `POST /licenses/{id}/entitlements/{eid}/actions/{increment,decrement}`
