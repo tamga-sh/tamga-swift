@@ -16,6 +16,14 @@ enum OfflineVectors {
         return try Data(contentsOf: url)
     }
 
+    /// A file of the vendored fixtures, `name.ext` inside `Fixtures/Offline/<directory>`.
+    static func file(_ name: String, _ ext: String, in directory: String) throws -> Data {
+        guard let url = Bundle.module.url(forResource: name, withExtension: ext, subdirectory: directory) else {
+            throw MachineFileFixture.FixtureError.malformed("fixture \(directory)/\(name).\(ext) is missing")
+        }
+        return try Data(contentsOf: url)
+    }
+
     static func decode<T: Decodable>(_ type: T.Type, _ name: String) throws -> T {
         try JSONDecoder().decode(type, from: data(name))
     }
