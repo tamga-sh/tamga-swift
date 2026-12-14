@@ -192,7 +192,12 @@ struct OfflineFileStateBackendTests {
         defer { cleanup(dir) }
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let path = dir + "/" + OfflineFileStateBackend.fileName
-        let descriptor = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        #if canImport(Darwin)
+        let streamType = SOCK_STREAM
+        #else
+        let streamType = Int32(SOCK_STREAM.rawValue)
+        #endif
+        let descriptor = socket(AF_UNIX, streamType, 0)
         #expect(descriptor >= 0)
         defer { close(descriptor) }
         var address = sockaddr_un()
