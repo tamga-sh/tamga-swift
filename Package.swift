@@ -158,7 +158,12 @@ let package = Package(
                 // byte-identical to the frozen copy in
                 // docs/plans/2026-12-02-hardware-fingerprint/vectors. Produced by
                 // that folder's generate/, never by this repo.
-                .copy("Fixtures/Hardware")
+                .copy("Fixtures/Hardware"),
+                // The shared offline-activation vectors (tor1 requests and .tamga
+                // bundles), byte-identical to tamga-api's tests/fixtures and
+                // made there by an independent generator. See that folder's
+                // PROVENANCE.md; never regenerate them here.
+                .copy("Fixtures/Offline")
             ]
         ),
     ] + objcTargets
