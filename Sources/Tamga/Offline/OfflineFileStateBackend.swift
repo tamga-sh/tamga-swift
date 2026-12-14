@@ -54,6 +54,8 @@ public struct OfflineFileStateBackend: OfflineStateBackend {
     public let directory: String
 
     let syncDirectory: @Sendable (String) throws -> Void
+    /// Opens the record for reading, returning the descriptor or -1 with `errno` set.
+    let openRecord: @Sendable (String) -> Int32
 
     /// The longest a caller waits for the lock before it fails with a backend error.
     var lockTimeoutSeconds = 10.0
@@ -67,10 +69,14 @@ public struct OfflineFileStateBackend: OfflineStateBackend {
         self.init(directory: directory, syncDirectory: Self.syncDirectoryBestEffort)
     }
 
-    /// Test seam: lets a test make the directory sync fail.
-    init(directory: String, syncDirectory: @escaping @Sendable (String) throws -> Void) {
+    /// Test seam: lets a test make the directory sync or the open of the record fail.
+    init(
+        directory: String, syncDirectory: @escaping @Sendable (String) throws -> Void,
+        openRecord: @escaping @Sendable (String) -> Int32 = OfflineFileStateBackend.openNoFollow
+    ) {
         self.directory = Self.absolute(directory)
         self.syncDirectory = syncDirectory
+        self.openRecord = openRecord
     }
 
     var path: String { directory + "/" + Self.fileName }
@@ -87,13 +93,17 @@ public struct OfflineFileStateBackend: OfflineStateBackend {
     // MARK: - Load
 
     public func load() throws -> Data? {
-        let descriptor = Self.openNoFollow(path)
+        let descriptor = openRecord(path)
         guard descriptor >= 0 else {
             switch errno {
             case ENOENT, ENOTDIR: return nil
-            // A symlink (ELOOP) or a socket / device that cannot be opened (ENXIO on Linux,
-            // EOPNOTSUPP on Darwin, ENODEV): the entry is not a record, which is tampering.
-            case ELOOP, ENXIO, EOPNOTSUPP, ENODEV: throw TamgaOfflineError.stateTampered
+            case ELOOP, ENXIO, EOPNOTSUPP, ENODEV:
+                let code = errno
+                // These errnos are only evidence: a regular file on a flaky FUSE or network mount
+                // can fail with them too, and "tampered" starts the recovery that overwrites the
+                // record. Tampering is what the entry itself says it is (A30b).
+                if Self.isNotARecord(path) { throw TamgaOfflineError.stateTampered }
+                throw Self.failure("read", code)
             default: throw Self.failure("read", errno)
             }
         }
@@ -106,7 +116,15 @@ public struct OfflineFileStateBackend: OfflineStateBackend {
         return try Self.readAll(descriptor)
     }
 
-    private static func openNoFollow(_ path: String) -> Int32 {
+    /// Whether `lstat` finds something at `path` that is not a regular file: a symlink, a socket,
+    /// a FIFO, a device or a directory.
+    private static func isNotARecord(_ path: String) -> Bool {
+        var status = stat()
+        guard lstat(path, &status) == 0 else { return false }
+        return (status.st_mode & S_IFMT) != S_IFREG
+    }
+
+    static func openNoFollow(_ path: String) -> Int32 {
         // O_NONBLOCK so that a FIFO planted at the path cannot hang the open.
         open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
     }

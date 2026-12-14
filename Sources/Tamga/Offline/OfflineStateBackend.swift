@@ -34,15 +34,16 @@ public protocol OfflineStateBackend: Sendable {
     /// exclude them: the file backend takes an exclusive `flock` on a sibling lock file, a
     /// keychain backend would use its own mutex or a keychain transaction. A backend owned by one
     /// activator and one process has nothing to exclude and says so explicitly by calling
-    /// `withoutCrossProcessLocking(_:)`; there is deliberately no default, so a custom backend
+    /// `withoutExclusion(_:)`; there is deliberately no default, so a custom backend
     /// cannot lose updates by forgetting this requirement.
     func withExclusiveAccess<Result>(_ body: () throws -> Result) throws -> Result
 }
 
 extension OfflineStateBackend {
-    /// The explicit opt-out for `withExclusiveAccess`: runs `body` with no locking at all. Correct
-    /// only for a store that exactly one `OfflineActivator` in one process ever uses.
-    public func withoutCrossProcessLocking<Result>(_ body: () throws -> Result) rethrows -> Result {
+    /// The explicit opt-out for `withExclusiveAccess`: runs `body` with no exclusion at all, not
+    /// between processes and not between activators of one process either. Correct only for a
+    /// store that exactly one `OfflineActivator` ever uses.
+    public func withoutExclusion<Result>(_ body: () throws -> Result) rethrows -> Result {
         try body()
     }
 }

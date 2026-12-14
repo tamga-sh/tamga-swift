@@ -26,6 +26,13 @@ public struct OfflineFingerprint: Sendable, Equatable {
     }
 }
 
+// The value identifies the device and keys the sealed state: no textual form carries it.
+extension OfflineFingerprint: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "OfflineFingerprint(scheme: \(scheme), <redacted>)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+}
+
 /// How an `OfflineActivator` is set up. All of it is about the build and the device, none of it
 /// about a request.
 ///

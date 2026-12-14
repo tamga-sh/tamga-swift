@@ -581,7 +581,7 @@ let installed = try activator.importBundle(bundleText)
   with a bundle before its signature has been verified is the single opaque
   `OFFLINE_BUNDLE_INVALID`. `verifyInstalled()` throws `TamgaCheckoutError.expired`,
   `clockRollback` or `bundleRevoked` when the licence can no longer be used: in the first two the
-  remedy is a renewal (`createRequest(.renew)`), in the last a new activation. The error enums are
+  remedy is a renewal (`createRequest(.renew)`), in the last a new activation. `TamgaOfflineError` is
   exhaustive, like `TamgaCheckoutError`: a case added in a later release is a source-breaking
   change for a `switch` without `default`. `createRequest(_:)` takes the same kind enum as the other
   SDKs, and `.deactivate` there is refused with `invalidConfiguration` (use
@@ -605,7 +605,7 @@ let installed = try activator.importBundle(bundleText)
   directory). For a stronger store implement `OfflineStateBackend` (`load`, `store` and
   `withExclusiveAccess`, the last one required: it must keep two activators or processes from losing
   each other's updates, or, for a store one activator in one process owns, say so explicitly by
-  calling `withoutCrossProcessLocking(_:)`) on top of the keychain; the SDK ships no keychain
+  calling `withoutExclusion(_:)`) on top of the keychain; the SDK ships no keychain
   backend. The state directory should be private (`0700`): ownership of the lock and state files is
   not checked, so another user able to write there could only make calls fail.
 - **Tests.** `TamgaTesting` builds bundles in the server's format:

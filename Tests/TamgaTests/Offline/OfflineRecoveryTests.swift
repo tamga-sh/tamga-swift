@@ -63,4 +63,36 @@ struct OfflineRecoveryTests {
             #expect(FileManager.default.fileExists(atPath: path), "\(kind) was deleted")
         }
     }
+
+    @Test("a regular file failing to open with ENXIO, ENODEV or EOPNOTSUPP is a backend error, never tampering")
+    func regularFileFailingToOpenIsNeverTampering() throws {
+        let dir = NSTemporaryDirectory() + "tamga-flaky-\(UUID().uuidString.lowercased())"
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let real = try activator(dir)
+        _ = try real.createRequest(.activate)
+        let path = dir + "/" + OfflineFileStateBackend.fileName
+        let before = try Data(contentsOf: URL(fileURLWithPath: path))
+
+        for code in [ENXIO, ENODEV, EOPNOTSUPP] {
+            let flaky = OfflineFileStateBackend(
+                directory: dir, syncDirectory: { _ in },
+                openRecord: { _ in
+                    errno = code
+                    return -1
+                })
+            let activator = try OfflineActivator(config: OfflineConfig(
+                accountId: accountId, productId: productId, licenseKey: "KEY",
+                fingerprint: OfflineFingerprint(custom: "fp"), trustedKeys: [TestMlDsaKey().signingKey],
+                state: flaky))
+            #expect {
+                try activator.status()
+            } throws: { error in
+                guard case TamgaOfflineError.stateBackend = error else { return false }
+                return true
+            }
+            // The A1 recovery overwrites the state, so it must not start for a file that is fine.
+            #expect(throws: TamgaOfflineError.self) { try activator.createRequest(.activate) }
+            #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == before, "errno \(code)")
+        }
+    }
 }

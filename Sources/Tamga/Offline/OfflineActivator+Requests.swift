@@ -83,9 +83,17 @@ extension OfflineActivator {
             return showAgain(.deactivate, last.text)
         }
         guard peeked.receipts.count < OfflineStateRecord.maxReceipts else { throw TamgaOfflineError.receiptLimit }
+        let peekedJti = peeked.installed?.jti
         return try mutating { mark in
             var record = try load()
-            guard let installed = record.installed else { throw TamgaOfflineError.stateMissing }
+            guard let installed = record.installed else {
+                // The seat was handed back between the peek and the lock (by another activator,
+                // or a repeat of this call): its receipt is the answer, not an error.
+                guard let receipt = record.receipts.last(where: { $0.jti == peekedJti }) else {
+                    throw TamgaOfflineError.stateMissing
+                }
+                return showAgain(.deactivate, receipt.text)
+            }
             guard record.receipts.count < OfflineStateRecord.maxReceipts else {
                 throw TamgaOfflineError.receiptLimit
             }

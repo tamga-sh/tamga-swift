@@ -145,6 +145,21 @@ struct OfflineReceiptLockTests {
         #expect(try fixture.activator.pendingReceipts().count == 1)
     }
 
+    @Test("a seat handed back between the peek and the lock returns that seat's receipt")
+    func seatHandedBackBetweenPeekAndLock() throws {
+        let fixture = try OfflineFixture()
+        _ = try fixture.activate()
+        let other = try fixture.restarted()
+        let theirs = Box<OfflineRequest?>(nil)
+        fixture.backend.afterLoad(number: fixture.backend.loadCount + 1) {
+            theirs.value = try? other.createDeactivationReceipt()
+        }
+        let mine = try fixture.activator.createDeactivationReceipt()
+        #expect(theirs.value != nil)
+        #expect(mine.text == theirs.value?.text)
+        #expect(try fixture.activator.pendingReceipts().count == 1)
+    }
+
     @Test("re-showing a stale receipt that another activator clears meanwhile is stateMissing, not a crash")
     func reshowAfterAConcurrentClear() throws {
         let stale = try staleFixture()
