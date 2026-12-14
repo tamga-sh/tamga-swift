@@ -6,8 +6,8 @@ tamga-api repository, `tests/fixtures/`, at
 - repository: tamga-api (internal)
 - branch: `feat/offline-activation-contract` (PR-A1: request/bundle formats and vectors)
 - commit: `c7fb0aeab97ae33968c0bc517ad54e3746cea048`
-- PR-A1 merge commit: pending (the orchestrator sends it; the files are re-compared against it
-  before this branch merges)
+- PR-A1 merge commit: `75d878416fa127e7bcaafadb7d57d39adb5365db` on `main`; both files were
+  compared with `cmp` against that commit and are byte-identical to the copies taken at `c7fb0ae`
 
 | File | SHA-256 |
 |---|---|
