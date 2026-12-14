@@ -33,9 +33,9 @@ package enum MlDsa87 {
 
     /// The FIPS 204 context string (`ctx`) of each signed format.
     ///
-    /// One account key signs all four formats, so each signature is bound to its
+    /// One account key signs every format, so each signature is bound to its
     /// format: a machine-file signature never verifies as a licence file, an
-    /// offline proof or a validation response, even over identical bytes. The
+    /// offline proof, a validation response or an offline bundle, even over identical bytes. The
     /// verifier picks the context from what it set out to verify -- the method
     /// that was called, a certificate's `BEGIN` label -- and never from anything
     /// inside the signed payload.
@@ -44,6 +44,9 @@ package enum MlDsa87 {
         case machineFile
         case offlineProof
         case validationResponse
+        /// An offline activation bundle (`.tamga`). Signed by the account's key
+        /// over the `enc` string of its `{enc, sig, alg}` envelope.
+        case offlineBundle
 
         /// The ASCII string, passed as its raw bytes with no terminator.
         package var string: String {
@@ -52,6 +55,7 @@ package enum MlDsa87 {
             case .machineFile: return "tamga/machine-file/v1"
             case .offlineProof: return "tamga/offline-proof/v3"
             case .validationResponse: return "tamga/validation-response/v1"
+            case .offlineBundle: return "tamga/offline-bundle/v1"
             }
         }
 

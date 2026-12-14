@@ -102,11 +102,11 @@ struct TestSigningKeyTests {
         #expect(try key.sign(message, context: .licenseFile) != key.sign(message, context: .licenseFile))
     }
 
-    @Test("the context strings are the SDK's four wire contexts")
+    @Test("the context strings are the SDK's five wire contexts")
     func contextStrings() {
         #expect(TestSigningContext.allCases.map(\.string) == [
             "tamga/license-file/v1", "tamga/machine-file/v1", "tamga/offline-proof/v3",
-            "tamga/validation-response/v1"
+            "tamga/validation-response/v1", "tamga/offline-bundle/v1"
         ])
     }
 

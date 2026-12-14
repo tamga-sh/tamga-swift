@@ -10,6 +10,8 @@ Two independent surfaces, either usable without the other:
   handling of HTTP 429.
 - **`LicenseFile`, `MachineFile` and `MachineProof`** verify `.lic`/`.machine` files and offline
   proofs with **no network access at all**, once your account's public key is embedded in the app.
+- **`OfflineActivator`** runs the whole air-gapped activation flow on a device that never reaches
+  the API: request, signed bundle, renewal, deactivation. See [Offline activation](#offline-activation-air-gapped-devices).
 
 Runs on macOS 26+, iOS 26+ and Linux, with an 80% line-coverage gate in CI. Every signature it
 verifies is ML-DSA-87 (FIPS 204), a post-quantum scheme; see [Signatures](#signatures-ml-dsa-87).
@@ -523,6 +525,100 @@ The signature is checked before anything is decoded; then `v == 3`, the bindings
 (`.proofNotYetValid`), and the age (`.proofTooOld`). Generating a proof is gated on the caller's
 role, so a licence-key credential gets `403`: proofs are produced by your backend and verified
 wherever you need them. The `v1x0.` and `v2.` proofs of earlier servers are refused.
+
+## Offline activation (air-gapped devices)
+
+For a machine that never reaches the Tamga API. The customer carries a request from the device to
+the offline activation page (on any machine with a browser), and a signed `.tamga` bundle back.
+`OfflineActivator` does no networking: it builds the request, imports the bundle, and re-verifies it
+at every start. The state lives in a sealed record in a directory you choose.
+
+```swift
+// The account's signing keys, compiled into the build. Never fill this from a fetched key set.
+let trustedKeys: [TamgaSigningKey] = [.mlDsa87(publicKey: embeddedPublicKeyBase64)]
+
+let activator = try OfflineActivator(config: OfflineConfig(
+    accountId: accountId, productId: productId, licenseKey: licenseKey,
+    fingerprint: OfflineFingerprint(hardwareFingerprint),
+    trustedKeys: trustedKeys,
+    state: OfflineFileStateBackend(directory: stateDirectory),
+    pageBaseURL: "https://console.example.com"))
+
+// At every start look before you create: a request that is already waiting is shown again.
+do {
+    switch try activator.status().state {
+    case .none, .tombstoned:
+        // Show the URL as a QR code, or save request.fileBytes as request.fileName.
+        show(try activator.createRequest(.activate).url)
+    case .pending:
+        show(try activator.pendingRequest().url)
+    case .installed:
+        // A few milliseconds (one ML-DSA-87 verification and two file verifications, hardware
+        // dependent), uncached: call it at start-up and before a gated feature, not in a hot loop.
+        unlock(try activator.verifyInstalled().bundle.expiresAt)
+    }
+} catch TamgaOfflineError.stateTampered {
+    // The stored record does not open (damaged, or a different licence key or device). Starting a
+    // new activation replaces it; the customer then gets a new bundle from the page.
+    show(try activator.createRequest(.activate).url)
+}
+
+// Later, with the .tamga file the customer brought back:
+let installed = try activator.importBundle(bundleText)
+```
+
+- **Renew** with `createRequest(.renew)` before the bundle's `expiresAt`; **deactivate** with
+  `createDeactivationReceipt()`, which disables the licence locally first and then returns the
+  receipt the customer carries to the page to free the seat. Receipts are a list
+  (`pendingReceipts()`, `clearDeactivationReceipt(jti:)`), at most 16; one older than seven days is
+  made again whenever it is shown, because the server refuses requests older than 30 days.
+- A pending activation or renewal request waits 30 days. `createRequest` is idempotent while one
+  waits (the same text comes back), `discardPending()` drops it. Call `status()` first instead of
+  creating a new request on every launch.
+- **Errors.** Offline rules throw `TamgaOfflineError` (`code` is the cross-SDK name, for example
+  `OFFLINE_NONCE_MISMATCH`); the licence- and machine-file checks inside a bundle throw the usual
+  `TamgaCheckoutError` (`.expired`, `.productMismatch`, `.fingerprintMismatch`, ...). Anything wrong
+  with a bundle before its signature has been verified is the single opaque
+  `OFFLINE_BUNDLE_INVALID`. `verifyInstalled()` throws `TamgaCheckoutError.expired`,
+  `clockRollback` or `bundleRevoked` when the licence can no longer be used: in the first two the
+  remedy is a renewal (`createRequest(.renew)`), in the last a new activation. `TamgaOfflineError` is
+  exhaustive, like `TamgaCheckoutError`: a case added in a later release is a source-breaking
+  change for a `switch` without `default`. `createRequest(_:)` takes the same kind enum as the other
+  SDKs, and `.deactivate` there is refused with `invalidConfiguration` (use
+  `createDeactivationReceipt()`).
+- **Time.** Verification uses `max(system clock, highest time this device has seen)`. A system clock
+  set back by more than `rollbackTolerance` (60 to 3600 seconds, default 300) is `CLOCK_ROLLBACK`;
+  importing a fresh renewal is the way out of a clock that was once set far forward.
+- **A record that does not open** is `STATE_TAMPERED` (the example above catches it): a damaged
+  file, another licence key, product, account or fingerprint, and a mis-set licence key are
+  indistinguishable from each other, because the sealing authenticates them all the same way.
+  `createRequest(.activate)` recovers by starting over from an empty record (the time mark, the
+  revoked-bundle list and any outstanding receipt are gone). A symbolic link planted at the state
+  path is replaced by that call; a directory, FIFO or device there is never deleted, and the call
+  fails naming the path for you to remove.
+- **Several processes** may share one state directory: every update holds an exclusive lock on
+  `offline-state.lock` next to the record, so none loses another's deactivation.
+- **Where the state lives.** `OfflineFileStateBackend(directory:)` writes a `0600` file in a `0700`
+  directory, atomically, refusing symbolic links and anything that is not a regular file.
+  `OfflineStateDirectory.default(accountId:productId:)` gives the platform's usual place on macOS and
+  Linux; **iOS has none, so pass a directory of your application's** (its Application Support
+  directory). For a stronger store implement `OfflineStateBackend` (`load`, `store` and
+  `withExclusiveAccess`, the last one required: it must keep two activators or processes from losing
+  each other's updates, or, for a store one activator in one process owns, say so explicitly by
+  calling `withoutExclusion(_:)`) on top of the keychain; the SDK ships no keychain
+  backend. The state directory should be private (`0700`): ownership of the lock and state files is
+  not checked, so another user able to write there could only make calls fail.
+- **Tests.** `TamgaTesting` builds bundles in the server's format:
+  `TestSigningKey.offlineBundle(TestOfflineBundleSpec(request: request.text))`.
+
+### What the sealed state does not protect
+
+The record is sealed with a key derived from the licence key and the fingerprint. That stops third
+parties and casual edits. It does **not** stop the licence holder: they hold both inputs, so they can
+derive the key and forge the record, replay an old bundle, undo a local deactivation or lower the
+time mark, until the bundle's own expiry. The real bounds are the server-side `offline_ttl` and the
+transfer limit: a vendor who needs a hard bound must set `offline_ttl`. A keychain- or
+hardware-backed `OfflineStateBackend` raises the bar; it does not remove the gap.
 
 ## Secure integration checklist
 

@@ -62,6 +62,9 @@ jobs:
       - name: Build the hardware-fingerprint example
         run: swift build --package-path Examples/hwfp
 
+      - name: Build the offline-activation example
+        run: swift build --package-path Examples/offlineactivation
+
       - name: Enforce coverage gate
         run: |
           set -eu
@@ -111,6 +114,10 @@ jobs:
 
       - name: Build the hardware-fingerprint example
         run: swift build --package-path Examples/hwfp
+        timeout-minutes: 15
+
+      - name: Build the offline-activation example
+        run: swift build --package-path Examples/offlineactivation
         timeout-minutes: 15
 
   ios:

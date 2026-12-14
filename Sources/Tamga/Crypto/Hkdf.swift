@@ -56,4 +56,27 @@ package enum Hkdf {
         )
         return derived.withUnsafeBytes { Data($0) }
     }
+
+    /// Fixed salt for the offline-activation state key (SDK-internal, not a
+    /// cross-SDK wire format).
+    static let offlineStateSalt = Data("tamga:offline-state-v1".utf8)
+
+    /// Derives the 32-byte AES key that seals an offline-activation state
+    /// record: `salt = "tamga:offline-state-v1"`, `ikm = licenseKey`,
+    /// `info = accountId ‖ 0x00 ‖ productId ‖ 0x00 ‖ fingerprint`. Binding the
+    /// account, product and machine means a record copied to another of them
+    /// does not open.
+    package static func deriveOfflineStateKey(
+        licenseKey: String, accountId: String, productId: String, fingerprint: String
+    ) -> Data {
+        let ikm = SymmetricKey(data: Data(licenseKey.utf8))
+        var info = Data(accountId.utf8)
+        info.append(0)
+        info.append(Data(productId.utf8))
+        info.append(0)
+        info.append(Data(fingerprint.utf8))
+        let derived = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: ikm, salt: offlineStateSalt, info: info, outputByteCount: keyLength)
+        return derived.withUnsafeBytes { Data($0) }
+    }
 }

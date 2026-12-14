@@ -31,7 +31,12 @@ package enum AesGcmCipher {
     /// Decrypts and authenticates a ciphertext. Throws `CipherError.authenticationFailed`
     /// (fails closed) on tag mismatch -- never returns garbage plaintext for
     /// a tampered input.
-    static func open(key: Data, nonce: Data, ciphertext: Data, tag: Data) throws -> Data {
+    ///
+    /// `authenticating` is the additional authenticated data (AAD): bytes the tag
+    /// covers but the ciphertext does not carry. Empty for the two file formats.
+    static func open(
+        key: Data, nonce: Data, ciphertext: Data, tag: Data, authenticating aad: Data = Data()
+    ) throws -> Data {
         let symmetricKey = SymmetricKey(data: key)
         guard let gcmNonce = try? AES.GCM.Nonce(data: nonce) else {
             throw CipherError.malformedInput
@@ -40,7 +45,7 @@ package enum AesGcmCipher {
             throw CipherError.malformedInput
         }
         do {
-            return try AES.GCM.open(sealedBox, using: symmetricKey)
+            return try AES.GCM.open(sealedBox, using: symmetricKey, authenticating: aad)
         } catch {
             throw CipherError.authenticationFailed
         }
@@ -50,12 +55,18 @@ package enum AesGcmCipher {
     /// separate authentication tag. Any failure -- including CryptoKit's own
     /// (e.g. a wrong-length key) -- surfaces as `CipherError.malformedInput`,
     /// never a raw, untranslated CryptoKit error type.
-    package static func seal(key: Data, nonce: Data, plaintext: Data) throws -> (ciphertext: Data, tag: Data) {
+    ///
+    /// `authenticating` is the additional authenticated data the tag will cover.
+    package static func seal(
+        key: Data, nonce: Data, plaintext: Data, authenticating aad: Data = Data()
+    ) throws -> (ciphertext: Data, tag: Data) {
         let symmetricKey = SymmetricKey(data: key)
         guard let gcmNonce = try? AES.GCM.Nonce(data: nonce) else {
             throw CipherError.malformedInput
         }
-        guard let sealedBox = try? AES.GCM.seal(plaintext, using: symmetricKey, nonce: gcmNonce) else {
+        guard let sealedBox = try? AES.GCM.seal(
+            plaintext, using: symmetricKey, nonce: gcmNonce, authenticating: aad)
+        else {
             throw CipherError.malformedInput
         }
         return (sealedBox.ciphertext, sealedBox.tag)

@@ -69,6 +69,32 @@ struct ReadmeTests {
         #expect(block == compiled.trimmingCharacters(in: .newlines))
     }
 
+    @Test("the offline-activation example is the compiled one, byte for byte")
+    func offlineActivationExampleIsCompiled() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .appendingPathComponent("ReadmeExamples/OfflineActivationExample.swift"),
+            encoding: .utf8)
+        let compiled = try #require(
+            source.components(separatedBy: "// README-BEGIN\n").last?
+                .components(separatedBy: "// README-END").first)
+
+        let readme = try readme()
+        let section = try #require(readme.components(separatedBy: "## Offline activation (air-gapped devices)").last)
+        let block = try #require(section.components(separatedBy: "```swift\n").dropFirst().first?
+            .components(separatedBy: "\n```").first)
+
+        #expect(block == compiled.trimmingCharacters(in: .newlines))
+    }
+
+    @Test("the README states the residual risk of the sealed offline state")
+    func offlineResidualRisk() throws {
+        let readme = try readme()
+        #expect(readme.contains("does **not** stop the licence holder"))
+        #expect(readme.contains("offline_ttl"))
+    }
+
     @Test("the README carries the trust-anchor rule and no fetch-it-again advice")
     func trustAnchorRule() throws {
         let readme = try readme()
