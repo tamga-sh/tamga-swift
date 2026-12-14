@@ -1,4 +1,7 @@
 import Foundation
+import Testing
+
+@testable import Tamga
 
 /// Loads the shared offline-activation vectors from the test bundle. They are
 /// copied verbatim from tamga-api `tests/fixtures/` (see
@@ -84,5 +87,33 @@ struct RequestVectors: Decodable {
 
     static func load() throws -> RequestVectors {
         try OfflineVectors.decode(RequestVectors.self, "offline-request-v1")
+    }
+}
+
+// MARK: - offline-bundle-v1.json
+
+struct BundleVectorCase: Decodable {
+    let name: String
+    let bundle: String
+    let expect: String
+    let trustedKeys: [String]
+    let payload: OfflineBundlePayload?
+
+    var keys: [TamgaSigningKey] { trustedKeys.map { .mlDsa87(publicKey: $0) } }
+}
+
+struct BundleVectors: Decodable {
+    let licenceKey: String
+    let fingerprint: String
+    let cases: [BundleVectorCase]
+
+    static func load() throws -> BundleVectors {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(BundleVectors.self, from: OfflineVectors.data("offline-bundle-v1"))
+    }
+
+    func named(_ name: String) throws -> BundleVectorCase {
+        try #require(cases.first { $0.name == name }, "no vector named \(name)")
     }
 }
