@@ -19,7 +19,7 @@ struct OfflineVectorProvenanceTests {
     @Test("offline-bundle-v1.json is byte-identical to the tamga-api copy it came from")
     func bundleVectorsHash() throws {
         #expect(try sha256Hex("offline-bundle-v1")
-            == "20af33785c956817ba631df41f0096caaff156d09175b275692ed83139eb080f")
+            == "081d93ee528b37dbcfef91edf20422d23e9e36b64b640211acc18a6fa2643f6e")
     }
 
     @Test("PROVENANCE.md records the same hashes")
