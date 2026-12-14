@@ -1,0 +1,109 @@
+import Foundation
+
+extension OfflineActivator {
+    /// Builds an activation or renewal request and records it as the pending one.
+    ///
+    /// It is idempotent: while a request of the same kind is already pending, that same request
+    /// is returned (`machine` is not consulted again), so a caller that restarts does not strand
+    /// the bundle the customer is about to bring back; `discardPending()` drops one explicitly.
+    /// A renewal needs an installed bundle (`stateMissing` otherwise) and an activation is
+    /// refused while one is installed (`alreadyInstalled`): renew it or deactivate it first, so a
+    /// seat is never silently stranded. Deactivation has its own call,
+    /// `createDeactivationReceipt()`.
+    ///
+    /// Outstanding deactivation receipts are never touched, so a device can activate again while
+    /// an old seat is still being released.
+    ///
+    /// An activation can start from a damaged state record (`stateTampered`): that is the
+    /// recovery path. It starts from an empty record, exactly as if the file had been deleted:
+    /// the time mark (the in-process one too), the revoked-bundle list and every outstanding
+    /// receipt are gone (a lost receipt means the vendor frees that seat in the console). The
+    /// server's own `offline_ttl` and seat limits bound the rollback this allows, and it adopts
+    /// the same machine instead of using a second seat. Nothing else resets a damaged record by
+    /// itself.
+    public func createRequest(
+        _ kind: OfflineRequestKind, machine: OfflineMachineInfo = OfflineMachineInfo()
+    ) throws -> OfflineRequest {
+        guard kind != .deactivate else {
+            throw TamgaOfflineError.invalidConfiguration(
+                "createRequest builds activate and renew requests; use createDeactivationReceipt")
+        }
+        return try locked { mark in
+            var record = try loadForRequest(kind, mark: &mark)
+            if kind == .activate, record.installed != nil { throw TamgaOfflineError.alreadyInstalled }
+            let now = clock()
+            if let pending = record.livePending(now: now), pending.kind == kind {
+                return showAgain(kind, pending.text)
+            }
+            var ids: (license: String?, machine: String?) = (licenseId, nil)
+            if kind == .renew {
+                guard let installed = record.installed else { throw TamgaOfflineError.stateMissing }
+                ids = (installed.licenseId, installed.machineId)
+            }
+            let fields = try makeFields(
+                kind: kind, licenseId: ids.license, machineId: ids.machine, machine: machine, now: now)
+            let text = try fields.encode()
+            record.pending = OfflineStateRecord.Pending(
+                kind: kind, nonce: fields.nonce, digest: Self.digest(of: text), text: text, created: now)
+            try save(record, mark: &mark)
+            return showAgain(kind, text)
+        }
+    }
+
+    /// Hands this machine's seat back. With a bundle installed it first records the deactivation
+    /// locally (the bundle's id joins the revoked list, the bundle is removed and the licence
+    /// stops verifying) and only then returns the receipt, so a crash in between leaves the
+    /// licence disabled, never the seat held. The customer carries the receipt to the offline
+    /// activation page, which releases the seat.
+    ///
+    /// Receipts are a list, one per deactivated bundle, because replacing an undelivered receipt
+    /// would strand its seat: deactivate, activate again and deactivate again gives two receipts,
+    /// both in `pendingReceipts()`, each until its `clearDeactivationReceipt(jti:)`. At most 16
+    /// wait at once; one more is `receiptLimit` and leaves the installed bundle alone. With
+    /// nothing installed the most recent outstanding receipt is returned again, and with no
+    /// receipt either it is `stateMissing`. A renewal still pending is dropped, since nothing is
+    /// left to renew.
+    public func createDeactivationReceipt() throws -> OfflineRequest {
+        try locked { mark in
+            var record = try load()
+            guard let installed = record.installed else {
+                guard let last = record.receipts.last else {
+                    throw TamgaOfflineError.stateMissing
+                }
+                return showAgain(.deactivate, last.text)
+            }
+            guard record.receipts.count < OfflineStateRecord.maxReceipts else {
+                throw TamgaOfflineError.receiptLimit
+            }
+            let now = clock()
+            let fields = try makeFields(
+                kind: .deactivate, licenseId: installed.licenseId, machineId: installed.machineId,
+                machine: OfflineMachineInfo(), now: now)
+            let text = try fields.encode()
+            record.addTombstone(installed.jti)
+            record.receipts.append(
+                OfflineStateRecord.Receipt(
+                    jti: installed.jti, text: text, licenseId: installed.licenseId,
+                    machineId: installed.machineId, created: now))
+            record.installed = nil
+            if record.pending?.kind == .renew { record.pending = nil }
+            try save(record, mark: &mark)
+            return showAgain(.deactivate, text)
+        }
+    }
+
+    /// The record for a request; a damaged one is only forgiven for an activation (see
+    /// `createRequest`), where the in-process mark is reset as well.
+    private func loadForRequest(_ kind: OfflineRequestKind, mark: inout Int64) throws -> OfflineStateRecord {
+        do {
+            return try load()
+        } catch TamgaOfflineError.stateTampered where kind == .activate {
+            mark = 0
+            return OfflineStateRecord()
+        }
+    }
+
+    static func digest(of text: String) -> String {
+        OfflineRequest(kind: .activate, text: text, fileName: "", url: nil).digest
+    }
+}
