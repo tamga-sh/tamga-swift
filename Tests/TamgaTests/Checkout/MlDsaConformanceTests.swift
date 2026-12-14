@@ -21,11 +21,15 @@ struct MlDsaConformanceTests {
         try #require(Data(base64Encoded: vectors.key.publicKeySpkiB64))
     }
 
-    @Test("the vector set is version 3 and names the four context strings this SDK uses")
+    @Test("the vector set is version 3 and names the four older context strings this SDK uses")
     func contextStrings() throws {
         let vectors = try MlDsaVectors.load()
         #expect(vectors.version == 3)
-        #expect(Set(vectors.contexts.values) == Set(MlDsa87.Context.allCases.map(\.string)))
+        // The offline-bundle context is newer than this vector file: its own vectors are
+        // `offline-bundle-v1.json`.
+        #expect(Set(vectors.contexts.values)
+            == Set(MlDsa87.Context.allCases.map(\.string)).subtracting(["tamga/offline-bundle/v1"]))
+        #expect(MlDsa87.Context.offlineBundle.string == "tamga/offline-bundle/v1")
         #expect(MlDsa87.Context.licenseFile.string == "tamga/license-file/v1")
         #expect(MlDsa87.Context.machineFile.string == "tamga/machine-file/v1")
         #expect(MlDsa87.Context.offlineProof.string == "tamga/offline-proof/v3")

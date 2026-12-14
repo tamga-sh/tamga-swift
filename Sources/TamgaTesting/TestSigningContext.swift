@@ -3,7 +3,7 @@ import Tamga
 
 /// The FIPS 204 context string of each signed Tamga format, for **tests only**.
 ///
-/// One account key signs all four formats, and each signature is bound to its
+/// One account key signs every format, and each signature is bound to its
 /// format: a machine-file signature never verifies as a licence file, a proof or
 /// a validation reply, even over identical bytes. The builders on
 /// `TestSigningKey` pick the right one; this type is for tests that call
@@ -18,6 +18,8 @@ public enum TestSigningContext: Sendable, CaseIterable {
     case offlineProof
     /// `tamga/validation-response/v1`: a signed validation reply.
     case validationResponse
+    /// `tamga/offline-bundle/v1`: a `.tamga` offline activation bundle.
+    case offlineBundle
 
     /// The ASCII context string, passed to ML-DSA as its raw bytes.
     public var string: String { context.string }
@@ -33,6 +35,7 @@ public enum TestSigningContext: Sendable, CaseIterable {
         case .machineFile: return .machineFile
         case .offlineProof: return .offlineProof
         case .validationResponse: return .validationResponse
+        case .offlineBundle: return .offlineBundle
         }
     }
 }
