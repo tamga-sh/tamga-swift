@@ -2,7 +2,7 @@ import Crypto
 import Foundation
 
 /// What an offline request asks the server for.
-public enum OfflineRequestKind: String, Sendable, Equatable, CaseIterable {
+public enum OfflineRequestKind: String, Sendable, Equatable, CaseIterable, Codable {
     /// A bundle that activates this machine: a new seat, or the same machine adopted again.
     case activate
     /// A fresh bundle for the machine that holds one.

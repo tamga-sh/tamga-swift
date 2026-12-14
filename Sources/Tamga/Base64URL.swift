@@ -4,7 +4,7 @@ import Foundation
 /// of the signed-response nonce.
 package enum Base64URL {
     /// Strict: only the base64url alphabet, no padding, not empty.
-    static func decode(_ text: String) -> Data? {
+    package static func decode(_ text: String) -> Data? {
         guard !text.isEmpty,
               text.utf8.allSatisfy({ $0 == 0x2D || $0 == 0x5F || ($0 >= 0x30 && $0 <= 0x39)
                   || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) })
