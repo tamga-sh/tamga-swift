@@ -56,17 +56,14 @@ extension OfflineActivator {
     /// Every deactivation receipt still waiting to be delivered, oldest first. Empty when none
     /// is. A receipt older than seven days is made again before it is returned (same bundle,
     /// fresh nonce and time, at the trusted time) and stored, so none is ever shown stale; if
-    /// that cannot be stored the new text is returned all the same.
+    /// that cannot be stored (or the state lock cannot be had) the new text is returned all the same.
     public func pendingReceipts() throws -> [OfflineReceipt] {
-        guard try locked({ _ in try !load().receipts.isEmpty }) else { return [] }
-        return try mutating { mark in
-            var record = try load()
-            try refreshAndStore(&record, mark: &mark)
-            return record.receipts.map { receipt in
-                OfflineReceipt(
-                    request: showAgain(.deactivate, receipt.text), jti: receipt.jti,
-                    licenseId: receipt.licenseId, machineId: receipt.machineId, createdAt: receipt.created)
-            }
+        let peeked = try locked { _ in try load() }
+        guard !peeked.receipts.isEmpty else { return [] }
+        return try receiptsRefreshed(peeked).receipts.map { receipt in
+            OfflineReceipt(
+                request: showAgain(.deactivate, receipt.text), jti: receipt.jti,
+                licenseId: receipt.licenseId, machineId: receipt.machineId, createdAt: receipt.created)
         }
     }
 

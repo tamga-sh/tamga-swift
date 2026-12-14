@@ -22,17 +22,24 @@ final class OfflineInspectableBackend: OfflineStateBackend {
     private struct Failures {
         var store = false
         var load = false
+        var lock = false
     }
 
     private let inner = OfflineMemoryStateBackend()
     private let failures = Mutex(Failures())
     private let stores = Mutex(0)
     private let loads = Mutex(0)
+    private let locks = Mutex(0)
     private let hook = Mutex<(@Sendable (Int) -> Void)?>(nil)
 
     var storeCount: Int { stores.withLock { $0 } }
 
     func failStores(_ fail: Bool = true) { failures.withLock { $0.store = fail } }
+
+    /// Makes taking the exclusive access fail, the way a read-only volume or a timeout does.
+    func failLock(_ fail: Bool = true) { failures.withLock { $0.lock = fail } }
+
+    var lockCount: Int { locks.withLock { $0 } }
 
     func failLoads(_ fail: Bool = true) { failures.withLock { $0.load = fail } }
 
@@ -59,7 +66,9 @@ final class OfflineInspectableBackend: OfflineStateBackend {
     }
 
     func withExclusiveAccess<Result>(_ body: () throws -> Result) throws -> Result {
-        try inner.withExclusiveAccess(body)
+        locks.withLock { $0 += 1 }
+        if failures.withLock({ $0.lock }) { throw TamgaOfflineError.stateBackend("test: lock refused") }
+        return try inner.withExclusiveAccess(body)
     }
 
     func store(_ data: Data) throws {

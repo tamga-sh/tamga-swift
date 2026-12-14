@@ -28,6 +28,8 @@ extension OfflineActivator {
             throw TamgaOfflineError.invalidConfiguration(
                 "createRequest builds activate and renew requests; use createDeactivationReceipt")
         }
+        // Refusals and the idempotent re-show write nothing, so they never take the lock.
+        if let existing = try requestWithoutWriting(kind) { return existing }
         return try mutating { mark in
             var record = try loadForRequest(kind, mark: &mark)
             if kind == .activate, record.installed != nil { throw TamgaOfflineError.alreadyInstalled }
@@ -65,13 +67,17 @@ extension OfflineActivator {
     /// `stateMissing`. A renewal still pending is dropped, since nothing is
     /// left to renew.
     public func createDeactivationReceipt() throws -> OfflineRequest {
-        try mutating { mark in
+        let peeked = try locked { _ in try load() }
+        guard peeked.installed != nil else {
+            // Nothing to write but a refresh of a stale receipt, and that may not even be stored.
+            guard !peeked.receipts.isEmpty else { throw TamgaOfflineError.stateMissing }
+            let record = try receiptsRefreshed(peeked)
+            return showAgain(.deactivate, record.receipts[record.receipts.count - 1].text)
+        }
+        guard peeked.receipts.count < OfflineStateRecord.maxReceipts else { throw TamgaOfflineError.receiptLimit }
+        return try mutating { mark in
             var record = try load()
-            guard let installed = record.installed else {
-                try refreshAndStore(&record, mark: &mark)
-                guard let last = record.receipts.last else { throw TamgaOfflineError.stateMissing }
-                return showAgain(.deactivate, last.text)
-            }
+            guard let installed = record.installed else { throw TamgaOfflineError.stateMissing }
             guard record.receipts.count < OfflineStateRecord.maxReceipts else {
                 throw TamgaOfflineError.receiptLimit
             }
@@ -89,6 +95,40 @@ extension OfflineActivator {
             if record.pending?.kind == .renew { record.pending = nil }
             try save(record, mark: &mark)
             return showAgain(.deactivate, text)
+        }
+    }
+
+    /// A request that exists or is refused without changing anything: the idempotent re-show of
+    /// the pending one, and the refusals (`alreadyInstalled`, `stateMissing`). `nil` means the
+    /// caller has to create and store one, under the lock.
+    private func requestWithoutWriting(_ kind: OfflineRequestKind) throws -> OfflineRequest? {
+        try locked { mark in
+            let record = try loadForRequest(kind, mark: &mark)
+            if kind == .activate, record.installed != nil { throw TamgaOfflineError.alreadyInstalled }
+            if let pending = record.livePending(now: clock()), pending.kind == kind {
+                return showAgain(kind, pending.text)
+            }
+            if kind == .renew, record.installed == nil { throw TamgaOfflineError.stateMissing }
+            return nil
+        }
+    }
+
+    /// `peeked` (read without the lock) with its stale receipts made again. They are stored under
+    /// the lock when that can be had; when the lock, the directory or the write is refused (a
+    /// read-only volume, a timeout, a file system with no locking) the re-made receipts are
+    /// returned from memory and nothing is stored: a receipt must stay deliverable (A36b).
+    func receiptsRefreshed(_ peeked: OfflineStateRecord) throws -> OfflineStateRecord {
+        var inMemory = peeked
+        let mark = locked { $0 }
+        guard try refreshStaleReceipts(&inMemory, now: max(clock(), peeked.highWater, mark)) else { return peeked }
+        do {
+            return try mutating { mark in
+                var record = try load()
+                try refreshAndStore(&record, mark: &mark)
+                return record
+            }
+        } catch TamgaOfflineError.stateBackend {
+            return inMemory
         }
     }
 

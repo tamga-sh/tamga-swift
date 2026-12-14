@@ -110,4 +110,41 @@ struct OfflineHardeningTests {
         try fixture.activator.clearDeactivationReceipt(jti: "none")
         #expect(fixture.backend.storeCount == 0)
     }
+
+    @Test("when the state lock cannot be taken, listing and re-showing a stale receipt still return it, re-made")
+    func receiptsSurviveALockFailure() throws {
+        let fixture = try OfflineFixture()
+        _ = try fixture.activate()
+        let first = try fixture.activator.createDeactivationReceipt()
+        fixture.clock.advance(8 * 24 * 3600)
+        fixture.backend.failLock()
+        let stores = fixture.backend.storeCount
+        let listed = try #require(fixture.activator.pendingReceipts().first)
+        #expect(listed.request.text != first.text)
+        #expect(listed.createdAt == fixture.clock.now)
+        #expect(try fixture.activator.createDeactivationReceipt().text != first.text)
+        #expect(fixture.backend.storeCount == stores)
+        fixture.backend.failLock(false)
+        #expect(try fixture.activator.pendingReceipts().first?.createdAt == fixture.clock.now)
+    }
+
+    @Test("calls that write nothing never take the state lock")
+    func noWriteNoLock() throws {
+        let fixture = try OfflineFixture()
+        #expect(throws: TamgaOfflineError.stateMissing) { try fixture.activator.createRequest(.renew) }
+        #expect(throws: TamgaOfflineError.stateMissing) { try fixture.activator.createDeactivationReceipt() }
+        #expect(try fixture.activator.pendingReceipts().isEmpty)
+        try fixture.activator.discardPending()
+        #expect(fixture.backend.lockCount == 0)
+
+        let request = try fixture.activator.createRequest(.activate)
+        let locks = fixture.backend.lockCount
+        #expect(try fixture.activator.createRequest(.activate) == request)
+        #expect(fixture.backend.lockCount == locks)
+
+        _ = try fixture.activator.importBundle(fixture.answer(request))
+        let afterImport = fixture.backend.lockCount
+        #expect(throws: TamgaOfflineError.alreadyInstalled) { try fixture.activator.createRequest(.activate) }
+        #expect(fixture.backend.lockCount == afterImport)
+    }
 }
