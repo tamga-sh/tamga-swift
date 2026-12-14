@@ -101,3 +101,66 @@ struct OfflineConcurrentRenewalTests {
         #expect(throws: TamgaOfflineError.stateMissing) { try fixture.activator.verifyInstalled() }
     }
 }
+
+/// A36c: a path that holds the state lock must never call a helper that takes it again.
+@Suite("Offline activation: receipts never deadlock on the state lock")
+struct OfflineReceiptLockTests {
+    private func completesWithin<Value: Sendable>(
+        _ seconds: Double, _ body: @escaping @Sendable () throws -> Value
+    ) -> Result<Value, Error>? {
+        let done = DispatchSemaphore(value: 0)
+        let box = Box<Result<Value, Error>?>(nil)
+        let thread = Thread {
+            box.value = Result { try body() }
+            done.signal()
+        }
+        thread.start()
+        guard done.wait(timeout: .now() + seconds) == .success else { return nil }
+        return box.value
+    }
+
+    private struct Stale {
+        let fixture: OfflineFixture
+        let other: OfflineActivator
+        let first: OfflineRequest
+    }
+
+    private func staleFixture() throws -> Stale {
+        let fixture = try OfflineFixture()
+        _ = try fixture.activate()
+        let first = try fixture.activator.createDeactivationReceipt()
+        fixture.clock.advance(8 * 24 * 3600)
+        return Stale(fixture: fixture, other: try fixture.restarted(), first: first)
+    }
+
+    @Test("listing a stale receipt while another activator re-makes it returns inside two seconds")
+    func listingAfterAConcurrentRemint() throws {
+        let stale = try staleFixture()
+        let (fixture, other, first) = (stale.fixture, stale.other, stale.first)
+        fixture.backend.afterLoad(number: fixture.backend.loadCount + 1) { _ = try? other.pendingReceipts() }
+        let activator = fixture.activator
+        let result = try #require(completesWithin(2) { try activator.pendingReceipts() }, "pendingReceipts stalled")
+        let listed = try #require(try result.get().first)
+        #expect(listed.request.text != first.text)
+        #expect(try fixture.activator.pendingReceipts().count == 1)
+    }
+
+    @Test("re-showing a stale receipt while another activator hands a seat back returns inside two seconds")
+    func reshowAfterAConcurrentHandBack() throws {
+        let stale = try staleFixture()
+        let (fixture, other, first) = (stale.fixture, stale.other, stale.first)
+        // Activate again and hand the new seat back from the other activator, between the first
+        // activator's unlocked read and its locked re-load.
+        let request = try other.createRequest(.activate)
+        let bundle = try fixture.answer(request)
+        fixture.backend.afterLoad(number: fixture.backend.loadCount + 1) {
+            _ = try? other.importBundle(bundle)
+            _ = try? other.createDeactivationReceipt()
+        }
+        let activator = fixture.activator
+        let result = try #require(
+            completesWithin(2) { try activator.createDeactivationReceipt() }, "createDeactivationReceipt stalled")
+        #expect(try result.get().text != first.text)
+        #expect(try fixture.activator.pendingReceipts().count == 2)
+    }
+}
