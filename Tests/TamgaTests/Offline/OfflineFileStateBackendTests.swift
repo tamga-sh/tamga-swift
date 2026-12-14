@@ -64,7 +64,7 @@ struct OfflineFileStateBackendTests {
         #expect(throws: TamgaOfflineError.self) { try OfflineFileStateBackend(directory: "") }
     }
 
-    @Test("a symlink at the state path is tampering on load and is neither followed nor replaced on store")
+    @Test("a symlink at the state path is tampering on load and is replaced itself, never followed, on store")
     func symlink() throws {
         let dir = try scratch()
         defer { cleanup(dir) }
@@ -76,13 +76,9 @@ struct OfflineFileStateBackendTests {
         try FileManager.default.removeItem(atPath: path)
         try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: target)
         #expect(throws: TamgaOfflineError.stateTampered) { try backend.load() }
-        #expect {
-            try backend.store(Data([2]))
-        } throws: { error in
-            guard case TamgaOfflineError.stateBackend(let message) = error else { return false }
-            return message.contains(path)
-        }
-        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: path) == target)
+        try backend.store(Data([2]))
+        #expect(try backend.load() == Data([2]))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: path)) == nil)
         #expect(try Data(contentsOf: URL(fileURLWithPath: target)) == Data([7, 7]))
     }
 
@@ -101,6 +97,91 @@ struct OfflineFileStateBackendTests {
             return message.contains(path) && message.contains("remove it by hand")
         }
         #expect(FileManager.default.fileExists(atPath: path))
+    }
+
+    @Test("a relative directory is made absolute when the backend is created")
+    func relativeDirectory() throws {
+        let backend = try OfflineFileStateBackend(directory: "relative/offline-state")
+        #expect(backend.directory.hasPrefix("/"))
+        #expect(backend.directory.hasSuffix("/relative/offline-state"))
+        #expect(backend.directory.hasPrefix(FileManager.default.currentDirectoryPath))
+    }
+
+    @Test("two backends on one directory never lose an update made under the exclusive lock")
+    func exclusiveAccess() async throws {
+        let dir = try scratch()
+        defer { cleanup(dir) }
+        try OfflineFileStateBackend(directory: dir).store(Data([0]))
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<6 {
+                group.addTask {
+                    let backend = try OfflineFileStateBackend(directory: dir)
+                    for _ in 0..<20 {
+                        try backend.withExclusiveAccess {
+                            let current = try backend.load() ?? Data([0])
+                            try backend.store(Data([(current.first ?? 0) + 1]))
+                        }
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(try OfflineFileStateBackend(directory: dir).load() == Data([120]))
+        #expect(try mode(dir + "/" + OfflineFileStateBackend.lockFileName) == 0o600)
+    }
+
+    @Test("reading or listing with no state directory never creates it")
+    func readsNeverCreateTheDirectory() throws {
+        let parent = try scratch()
+        defer { cleanup(parent) }
+        let dir = parent + "/never"
+        let activator = try OfflineActivator(config: OfflineConfig(
+            accountId: "01936f3e-0000-7000-8000-00000000a001", productId: "01936f3e-0000-7000-8000-00000000d001",
+            licenseKey: "KEY", fingerprint: OfflineFingerprint(custom: "fp"), trustedKeys: [TestMlDsaKey().signingKey],
+            state: OfflineFileStateBackend(directory: dir)))
+        #expect(try activator.status().state == .none)
+        #expect(try activator.pendingReceipts().isEmpty)
+        try activator.discardPending()
+        try activator.clearDeactivationReceipt(jti: "x")
+        #expect(throws: TamgaOfflineError.stateMissing) { try activator.verifyInstalled() }
+        #expect(!FileManager.default.fileExists(atPath: dir))
+    }
+
+    @Test("a lock file that is a symlink or a directory is refused with a backend error")
+    func lockFileMustBeRegular() throws {
+        let dir = try scratch()
+        defer { cleanup(dir) }
+        let backend = try OfflineFileStateBackend(directory: dir)
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let lock = dir + "/" + OfflineFileStateBackend.lockFileName
+        try FileManager.default.createSymbolicLink(atPath: lock, withDestinationPath: dir + "/elsewhere")
+        #expect(throws: TamgaOfflineError.self) { try backend.withExclusiveAccess { 1 } }
+        #expect(!FileManager.default.fileExists(atPath: dir + "/elsewhere"))
+        #expect(unlink(lock) == 0)
+        try FileManager.default.createDirectory(atPath: lock, withIntermediateDirectories: false)
+        #expect(throws: TamgaOfflineError.self) { try backend.withExclusiveAccess { 1 } }
+    }
+
+    @Test("waiting for a lock another holder keeps is bounded and ends in a backend error")
+    func lockWaitIsBounded() throws {
+        let dir = try scratch()
+        defer { cleanup(dir) }
+        var backend = try OfflineFileStateBackend(directory: dir)
+        backend.lockTimeoutSeconds = 0.2
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let lock = dir + "/" + OfflineFileStateBackend.lockFileName
+        let holder = open(lock, O_RDWR | O_CREAT, 0o600)
+        #expect(holder >= 0)
+        defer { close(holder) }
+        #expect(flock(holder, LOCK_EX | LOCK_NB) == 0)
+        let started = Date()
+        #expect {
+            try backend.withExclusiveAccess { 1 }
+        } throws: { error in
+            guard case TamgaOfflineError.stateBackend(let message) = error else { return false }
+            return message.contains(lock)
+        }
+        #expect(Date().timeIntervalSince(started) < 5)
     }
 
     @Test("a FIFO at the state path is tampering and does not block the load")
@@ -254,5 +335,61 @@ struct OfflineStateDirectoryTests {
             try OfflineStateDirectory.default(accountId: account, productId: product)
         }
         #endif
+    }
+}
+
+@Suite("Offline recovery from a planted state path")
+struct OfflineRecoveryTests {
+    private let accountId = "01936f3e-0000-7000-8000-00000000a001"
+    private let productId = "01936f3e-0000-7000-8000-00000000d001"
+
+    private func activator(_ dir: String) throws -> OfflineActivator {
+        try OfflineActivator(config: OfflineConfig(
+            accountId: accountId, productId: productId, licenseKey: "KEY",
+            fingerprint: OfflineFingerprint(custom: "fp"), trustedKeys: [TestMlDsaKey().signingKey],
+            state: OfflineFileStateBackend(directory: dir)))
+    }
+
+    private func plant(_ kind: String, at path: String) throws {
+        switch kind {
+        case "symlink":
+            try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: "/nonexistent-target")
+        case "directory":
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
+        default:
+            #expect(mkfifo(path, 0o600) == 0)
+        }
+    }
+
+    @Test("an activation request recovers from a symlink at the state path")
+    func symlinkRecovers() throws {
+        let dir = NSTemporaryDirectory() + "tamga-recover-\(UUID().uuidString.lowercased())"
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try plant("symlink", at: dir + "/" + OfflineFileStateBackend.fileName)
+        let activator = try activator(dir)
+        #expect(throws: TamgaOfflineError.stateTampered) { try activator.status() }
+        _ = try activator.createRequest(.activate)
+        #expect(try activator.status().state == .pending)
+    }
+
+    @Test("a directory, a FIFO at the state path stay, are named, and activation fails")
+    func nonRegularIsNeverDeleted() throws {
+        for kind in ["directory", "fifo"] {
+            let dir = NSTemporaryDirectory() + "tamga-recover-\(UUID().uuidString.lowercased())"
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            let path = dir + "/" + OfflineFileStateBackend.fileName
+            try plant(kind, at: path)
+            let activator = try activator(dir)
+            #expect(throws: TamgaOfflineError.stateTampered) { try activator.status() }
+            #expect {
+                try activator.createRequest(.activate)
+            } throws: { error in
+                guard case TamgaOfflineError.stateBackend(let message) = error else { return false }
+                return message.contains(path)
+            }
+            #expect(FileManager.default.fileExists(atPath: path), "\(kind) was deleted")
+        }
     }
 }

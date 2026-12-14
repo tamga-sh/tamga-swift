@@ -28,7 +28,7 @@ extension OfflineActivator {
             throw TamgaOfflineError.invalidConfiguration(
                 "createRequest builds activate and renew requests; use createDeactivationReceipt")
         }
-        return try locked { mark in
+        return try mutating { mark in
             var record = try loadForRequest(kind, mark: &mark)
             if kind == .activate, record.installed != nil { throw TamgaOfflineError.alreadyInstalled }
             let now = clock()
@@ -65,10 +65,10 @@ extension OfflineActivator {
     /// `stateMissing`. A renewal still pending is dropped, since nothing is
     /// left to renew.
     public func createDeactivationReceipt() throws -> OfflineRequest {
-        try locked { mark in
+        try mutating { mark in
             var record = try load()
             guard let installed = record.installed else {
-                if try refreshStaleReceipts(&record, now: clock()) { try save(record, mark: &mark) }
+                try refreshAndStore(&record, mark: &mark)
                 guard let last = record.receipts.last else { throw TamgaOfflineError.stateMissing }
                 return showAgain(.deactivate, last.text)
             }
@@ -92,13 +92,32 @@ extension OfflineActivator {
         }
     }
 
-    /// Makes every receipt older than seven days again: a fresh nonce and time, the same `jti`,
+    /// Re-mints what is stale, at the trusted time (never the raw system clock, which a rolled-back
+    /// clock would leave behind the stored receipts and re-mint on every call), and stores it. A
+    /// receipt is only useful to hand over, so a store that fails is not fatal: the caller still
+    /// gets the new text, and the next successful write keeps it.
+    func refreshAndStore(_ record: inout OfflineStateRecord, mark: inout Int64) throws {
+        let sys = clock()
+        let now = max(sys, record.highWater, mark)
+        guard try refreshStaleReceipts(&record, now: now) else { return }
+        mark = max(mark, sys)  // the new receipt's time becomes part of what this device has seen
+        do {
+            try save(record, mark: &mark)
+        } catch {
+            // Deliberately not rethrown (A36): the receipt in `record` is returned either way.
+        }
+    }
+
+    /// Makes every receipt older than seven days, or dated more than five minutes ahead of the
+    /// trusted time, again: a fresh nonce and time, the same `jti`,
     /// licence and machine. Returns whether anything changed (the caller stores the record).
     func refreshStaleReceipts(_ record: inout OfflineStateRecord, now: Int64) throws -> Bool {
         var changed = false
         for index in record.receipts.indices {
             let receipt = record.receipts[index]
-            guard now - receipt.created > OfflineStateRecord.receiptMaxAgeSeconds else { continue }
+            let tooOld = now - receipt.created > OfflineStateRecord.receiptMaxAgeSeconds
+            let tooNew = receipt.created - now > OfflineStateRecord.pendingFutureSkewSeconds
+            guard tooOld || tooNew else { continue }
             let fields = try makeFields(
                 kind: .deactivate, licenseId: receipt.licenseId, machineId: receipt.machineId,
                 machine: OfflineMachineInfo(), now: now)

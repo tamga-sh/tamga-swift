@@ -77,13 +77,24 @@ struct OfflineImportTests {
         let fixture = try OfflineFixture(configure: { $0.licenseId = OfflineFixture.licenseId })
         let request = try fixture.activator.createRequest(.activate)
         let product = try fixture.answer(request) { $0.productId = "01936f3e-0000-7000-8000-00000000d999" }
-        #expect(throws: TamgaCheckoutError.self) { try fixture.activator.importBundle(product) }
+        #expect(throws: TamgaOfflineError.bundleInvalid) { try fixture.activator.importBundle(product) }
         let fingerprint = try fixture.answer(request) { $0.fingerprint = "another-device" }
         #expect(throws: TamgaCheckoutError.fingerprintMismatch) { try fixture.activator.importBundle(fingerprint) }
         let account = try fixture.answer(request) { $0.accountId = "01936f3e-0000-7000-8000-00000000a999" }
-        #expect(throws: TamgaCheckoutError.self) { try fixture.activator.importBundle(account) }
+        #expect(throws: TamgaOfflineError.bundleInvalid) { try fixture.activator.importBundle(account) }
         let licence = try fixture.answer(request) { $0.licenseId = "01936f3e-0000-7000-8000-00000000b999" }
         #expect(throws: TamgaCheckoutError.self) { try fixture.activator.importBundle(licence) }
+        #expect(try fixture.activator.status().state == .pending)
+    }
+
+    @Test("a validly signed bundle of an unknown kind is bundleInvalid (A37)")
+    func unknownKind() throws {
+        let fixture = try OfflineFixture()
+        let request = try fixture.activator.createRequest(.activate)
+        for kind in ["deactivate", "teleport", ""] {
+            let bundle = try fixture.answer(request) { $0.kind = kind }
+            #expect(throws: TamgaOfflineError.bundleInvalid, "\(kind)") { try fixture.activator.importBundle(bundle) }
+        }
         #expect(try fixture.activator.status().state == .pending)
     }
 
@@ -136,6 +147,23 @@ struct OfflineImportTests {
             config.trustedKeys = [rotated.signingKey, retired.signingKey(status: "retired")]
         }
         #expect(try afterRotation.verifyInstalled().bundle.kind == .activate)
+    }
+
+    @Test("keys built with the public constructor and a retired status import nothing and still verify")
+    func retiredViaPublicConstructor() throws {
+        let retired = try TestSigningKey()
+        let rotated = try TestSigningKey()
+        let fixture = try OfflineFixture(signer: retired)
+        let request = try fixture.activator.createRequest(.activate)
+        let bundle = try fixture.answer(request)
+        let keys = [
+            TamgaSigningKey.mlDsa87(publicKey: rotated.publicKeyBase64),
+            TamgaSigningKey.mlDsa87(publicKey: retired.publicKeyBase64, status: "retired")
+        ]
+        let rotatedActivator = try fixture.restarted { $0.trustedKeys = keys }
+        #expect(throws: TamgaOfflineError.bundleInvalid) { try rotatedActivator.importBundle(bundle) }
+        _ = try fixture.activator.importBundle(bundle)
+        #expect(try fixture.restarted { $0.trustedKeys = keys }.verifyInstalled().bundle.kind == .activate)
     }
 
     @Test("a bundle that is not in the PEM armour or not signed by a trusted key is bundleInvalid")

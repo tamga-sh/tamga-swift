@@ -18,13 +18,23 @@ import Musl
 /// `store`, but only those older than a minute, so a write in flight elsewhere is safe.
 ///
 /// A read refuses a symbolic link, a file that is not regular and anything over 2 MiB
-/// (`TamgaOfflineError.stateTampered`). A directory or other non-regular entry at the state
-/// path is never deleted: `store` fails and names the path so the caller removes it.
+/// (`TamgaOfflineError.stateTampered`), judging the opened handle only: a file that a
+/// concurrent store legitimately replaced is not tampering. `store` renames over a symbolic
+/// link, replacing the link itself and never following it, so a planted link cannot block the
+/// recovery. A directory or other non-regular entry at the state path is never deleted: `store`
+/// fails and names the path so the caller removes it.
+///
+/// Every read-modify-write holds an exclusive `flock` on `offline-state.lock` next to the record,
+/// so two processes cannot lose each other's updates. The lock file is opened without following
+/// links, must be a regular file and is created `0600`. Waiting for the lock is bounded (10
+/// seconds), after which the call fails with a backend error; a file system that cannot lock
+/// (some network mounts) fails the same way instead of running unprotected.
 ///
 /// There is no default directory on iOS: the application passes one (see
 /// `OfflineStateDirectory.default(accountId:productId:)`).
 public struct OfflineFileStateBackend: OfflineStateBackend {
     static let fileName = "offline-state.bin"
+    static let lockFileName = "offline-state.lock"
     static let tempPrefix = ".state-"
     static let tempSuffix = ".tmp"
     /// A sealed record is a few kilobytes: anything larger is not one.
@@ -32,10 +42,14 @@ public struct OfflineFileStateBackend: OfflineStateBackend {
     /// How old a leftover temporary file must be before `store` removes it.
     static let staleTempSeconds = 60
 
-    /// The directory holding the record.
+    /// The directory holding the record, as an absolute path (a relative one is resolved against
+    /// the current directory when the backend is created, so a later `chdir` cannot move it).
     public let directory: String
 
     let syncDirectory: @Sendable (String) throws -> Void
+
+    /// The longest a caller waits for the lock before it fails with a backend error.
+    var lockTimeoutSeconds = 10.0
 
     /// Creates a backend that stores its record in `directory`. Nothing is touched on disk
     /// until the first `store`.
@@ -48,11 +62,20 @@ public struct OfflineFileStateBackend: OfflineStateBackend {
 
     /// Test seam: lets a test make the directory sync fail.
     init(directory: String, syncDirectory: @escaping @Sendable (String) throws -> Void) {
-        self.directory = directory
+        self.directory = Self.absolute(directory)
         self.syncDirectory = syncDirectory
     }
 
     var path: String { directory + "/" + Self.fileName }
+
+    var lockPath: String { directory + "/" + Self.lockFileName }
+
+    private static func absolute(_ directory: String) -> String {
+        guard !directory.hasPrefix("/") else { return directory }
+        let base = FileManager.default.currentDirectoryPath
+        return URL(fileURLWithPath: directory, relativeTo: URL(fileURLWithPath: base, isDirectory: true))
+            .standardizedFileURL.path
+    }
 
     // MARK: - Load
 

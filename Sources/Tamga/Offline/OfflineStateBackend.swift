@@ -10,8 +10,9 @@ import Synchronization
 /// leaves open. See the README's "Offline activation" section for what the sealing does and does
 /// not protect against.
 ///
-/// Calls made through one `OfflineActivator` are serialised. Two activators (or processes)
-/// sharing one store are not coordinated.
+/// Calls made through one `OfflineActivator` are serialised. Every read-modify-write of the record
+/// runs inside `withExclusiveAccess`, so two activators (or processes) sharing one store cannot
+/// lose each other's updates.
 public protocol OfflineStateBackend: Sendable {
     /// Returns the stored record, or `nil` when nothing has been stored yet.
     ///
@@ -23,12 +24,30 @@ public protocol OfflineStateBackend: Sendable {
     /// Replaces the record. It must be atomic: after a crash a later `load()` returns the old
     /// record or the new one, never a mixture.
     func store(_ data: Data) throws
+
+    /// Runs `body` while no other activator or process uses the same store: the whole
+    /// load-change-store of a record happens inside it, so a deactivation cannot be overwritten
+    /// by a slower writer that loaded the record before it. `body` calls `load()` and `store(_:)`
+    /// of this same backend, so the lock must not be taken again inside them.
+    ///
+    /// The default runs `body` with no locking at all, which is right only for a store one
+    /// activator owns. A store that several processes can reach must override it (the file
+    /// backend takes an exclusive `flock` on a sibling lock file; a keychain backend would use
+    /// its own mutex or a keychain transaction).
+    func withExclusiveAccess<Result>(_ body: () throws -> Result) throws -> Result
+}
+
+extension OfflineStateBackend {
+    public func withExclusiveAccess<Result>(_ body: () throws -> Result) throws -> Result {
+        try body()
+    }
 }
 
 /// Keeps the record in memory only: for tests and examples. A real application loses its
 /// trusted-time mark with the process.
 public final class OfflineMemoryStateBackend: OfflineStateBackend {
     private let record = Mutex<Data?>(nil)
+    private let access = Mutex<Void>(())
 
     public init() {}
 
@@ -38,5 +57,9 @@ public final class OfflineMemoryStateBackend: OfflineStateBackend {
 
     public func store(_ data: Data) throws {
         record.withLock { $0 = data }
+    }
+
+    public func withExclusiveAccess<Result>(_ body: () throws -> Result) throws -> Result {
+        try access.withLock { _ in try body() }
     }
 }

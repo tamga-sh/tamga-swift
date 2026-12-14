@@ -159,16 +159,6 @@ struct OfflineFreshnessTests {
         #expect(try fixture.activator.pendingReceipts().count == 1)
     }
 
-    @Test("a receipt that cannot be re-stored fails instead of showing a stale request")
-    func reshowFailsClosedWhenStoreFails() throws {
-        let fixture = try OfflineFixture()
-        try fixture.activate()
-        _ = try fixture.activator.createDeactivationReceipt()
-        fixture.clock.advance(Self.week + 1)
-        fixture.backend.failStores()
-        #expect(throws: TamgaOfflineError.self) { try fixture.activator.pendingReceipts() }
-    }
-
     @Test("a pending activation older than seven days is not re-minted")
     func pendingIsNotReminted() throws {
         let fixture = try OfflineFixture()

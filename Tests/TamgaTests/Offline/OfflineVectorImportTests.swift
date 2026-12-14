@@ -88,6 +88,27 @@ struct OfflineVectorImportTests {
         #expect(try rig.activator.verifyInstalled().bundle.jti == "01936f3e-0000-7000-8000-00000000f002")
     }
 
+    @Test("an installed bundle whose jti is revoked is refused on every read, even if a lost update restored it")
+    func revokedInstalledBundleIsRefused() throws {
+        let vectors = try BundleVectors.load()
+        let vector = try vectors.named("valid_activate")
+        let iat = try #require(vector.payload).meta.iat
+        let rig = try Rig(vector, vectors: vectors, now: iat + 10)
+        try plant(rig, answering: vector, created: iat + 5)
+        _ = try rig.activator.importBundle(vector.bundle)
+        let before = try #require(try rig.backend.load())
+        let installed = try #require(rig.sealer.open(before).installed)
+
+        _ = try rig.activator.createDeactivationReceipt()
+        let after = try #require(try rig.backend.load())
+        var restored = try rig.sealer.open(after)
+        restored.installed = installed
+        try rig.backend.store(rig.sealer.seal(restored))
+
+        #expect(throws: TamgaOfflineError.bundleRevoked) { try rig.activator.verifyInstalled() }
+        #expect(throws: TamgaOfflineError.bundleRevoked) { try rig.activator.status() }
+    }
+
     @Test("a vector bundle for another device is fingerprintMismatch")
     func otherDevice() throws {
         let vectors = try BundleVectors.load()

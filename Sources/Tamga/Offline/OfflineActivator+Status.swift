@@ -2,10 +2,14 @@ import Foundation
 
 extension OfflineActivator {
     /// Reports the offline state without verifying anything. A damaged record is
-    /// `TamgaOfflineError.stateTampered`.
+    /// `TamgaOfflineError.stateTampered`; an installed bundle that a deactivation already revoked
+    /// is `bundleRevoked` (defence in depth: a lost update must not bring it back).
     public func status() throws -> OfflineStatus {
         try locked { _ in
             let record = try load()
+            if let installed = record.installed, record.hasTombstone(installed.jti) {
+                throw TamgaOfflineError.bundleRevoked
+            }
             let pending = record.livePending(now: clock())
             let state: OfflineState
             if record.installed != nil {
@@ -39,7 +43,9 @@ extension OfflineActivator {
     /// Drops the waiting activation or renewal request, so that the next `createRequest` makes
     /// a new one. Does nothing when none is waiting.
     public func discardPending() throws {
-        try locked { mark in
+        // Nothing to drop means nothing to lock for: a read never creates the state directory.
+        guard try locked({ _ in try load().pending != nil }) else { return }
+        try mutating { mark in
             var record = try load()
             guard record.pending != nil else { return }
             record.pending = nil
@@ -49,12 +55,13 @@ extension OfflineActivator {
 
     /// Every deactivation receipt still waiting to be delivered, oldest first. Empty when none
     /// is. A receipt older than seven days is made again before it is returned (same bundle,
-    /// fresh nonce and time) and stored, so none is ever shown stale; if that cannot be stored
-    /// the call fails.
+    /// fresh nonce and time, at the trusted time) and stored, so none is ever shown stale; if
+    /// that cannot be stored the new text is returned all the same.
     public func pendingReceipts() throws -> [OfflineReceipt] {
-        try locked { mark in
+        guard try locked({ _ in try !load().receipts.isEmpty }) else { return [] }
+        return try mutating { mark in
             var record = try load()
-            if try refreshStaleReceipts(&record, now: clock()) { try save(record, mark: &mark) }
+            try refreshAndStore(&record, mark: &mark)
             return record.receipts.map { receipt in
                 OfflineReceipt(
                     request: showAgain(.deactivate, receipt.text), jti: receipt.jti,
@@ -67,7 +74,8 @@ extension OfflineActivator {
     /// the server (the page confirmed the seat is free). Does nothing when there is no such
     /// receipt.
     public func clearDeactivationReceipt(jti: String) throws {
-        try locked { mark in
+        guard try locked({ _ in try load().receipts.contains { $0.jti == jti } }) else { return }
+        try mutating { mark in
             var record = try load()
             let kept = record.receipts.filter { $0.jti != jti }
             guard kept.count != record.receipts.count else { return }

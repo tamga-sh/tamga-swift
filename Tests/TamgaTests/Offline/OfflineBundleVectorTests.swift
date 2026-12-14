@@ -13,7 +13,7 @@ struct OfflineBundleVectorTests {
         #expect(valid.count == 5)
         for vector in valid {
             let expected = try #require(vector.payload, "\(vector.name) has no payload")
-            let opened = try OfflineBundle.open(vector.bundle, keys: vector.keys, liveOnly: true)
+            let opened = try OfflineBundle.open(vector.bundle, keys: vector.keys, liveOnly: true).payload
             #expect(opened.data.id == expected.data.id, "\(vector.name)")
             #expect(opened.meta.jti == expected.meta.jti, "\(vector.name)")
             #expect(opened.meta.iat == expected.meta.iat, "\(vector.name)")
@@ -21,6 +21,19 @@ struct OfflineBundleVectorTests {
             #expect(opened.data.attributes.requestNonce == expected.data.attributes.requestNonce)
             #expect(opened.data.attributes.licenseFile == expected.data.attributes.licenseFile)
             #expect(opened.data.attributes.machineFile == expected.data.attributes.machineFile)
+        }
+    }
+
+    @Test("the canonical text re-opens to the same payload and is its own canonical form")
+    func canonicalText() throws {
+        let vectors = try BundleVectors.load()
+        for name in ["valid_activate", "valid_activate_single_line_body", "valid_unknown_members"] {
+            let vector = try vectors.named(name)
+            let first = try OfflineBundle.open(vector.bundle, keys: vector.keys, liveOnly: true)
+            let again = try OfflineBundle.open(first.canonical, keys: vector.keys, liveOnly: true)
+            #expect(again.canonical == first.canonical, "\(name)")
+            #expect(again.payload.meta.jti == first.payload.meta.jti, "\(name)")
+            #expect(first.canonical.hasPrefix("-----BEGIN TAMGA OFFLINE BUNDLE-----\n"), "\(name)")
         }
     }
 

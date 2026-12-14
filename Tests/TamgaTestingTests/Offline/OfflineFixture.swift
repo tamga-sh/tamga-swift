@@ -27,6 +27,8 @@ final class OfflineInspectableBackend: OfflineStateBackend {
     private let inner = OfflineMemoryStateBackend()
     private let failures = Mutex(Failures())
     private let stores = Mutex(0)
+    private let loads = Mutex(0)
+    private let hook = Mutex<(@Sendable (Int) -> Void)?>(nil)
 
     var storeCount: Int { stores.withLock { $0 } }
 
@@ -34,9 +36,30 @@ final class OfflineInspectableBackend: OfflineStateBackend {
 
     func failLoads(_ fail: Bool = true) { failures.withLock { $0.load = fail } }
 
+    var loadCount: Int { loads.withLock { $0 } }
+
+    /// Runs `body` right after the load with this 1-based index has read the record, which is how
+    /// a test interleaves another activator's write into the middle of a call.
+    func afterLoad(number: Int, _ body: @escaping @Sendable () -> Void) {
+        hook.withLock { current in
+            _ = current
+            current = { index in if index == number { body() } }
+        }
+    }
+
     func load() throws -> Data? {
         if failures.withLock({ $0.load }) { throw TamgaOfflineError.stateBackend("test: load refused") }
-        return try inner.load()
+        let data = try inner.load()
+        let index = loads.withLock { count -> Int in
+            count += 1
+            return count
+        }
+        hook.withLock { $0 }?(index)
+        return data
+    }
+
+    func withExclusiveAccess<Result>(_ body: () throws -> Result) throws -> Result {
+        try inner.withExclusiveAccess(body)
     }
 
     func store(_ data: Data) throws {

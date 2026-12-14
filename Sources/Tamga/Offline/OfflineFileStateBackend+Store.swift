@@ -26,6 +26,47 @@ extension OfflineFileStateBackend {
         try? syncDirectory(directory)
     }
 
+    /// Holds an exclusive advisory lock on the sibling lock file for the length of `body`. The lock
+    /// is released when the descriptor closes, also if the process dies. Only a writer gets here
+    /// (the directory is created if it is missing): callers that find nothing to write never take
+    /// the lock, so a read never creates anything.
+    public func withExclusiveAccess<Result>(_ body: () throws -> Result) throws -> Result {
+        try Self.makeDirectories(directory)
+        let descriptor = try openLockFile()
+        defer { close(descriptor) }
+        try acquire(descriptor)
+        return try body()
+    }
+
+    private func openLockFile() throws -> Int32 {
+        let descriptor = open(lockPath, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw Self.failure("open the lock file of", errno) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG else {
+            close(descriptor)
+            throw TamgaOfflineError.stateBackend("the lock file \(lockPath) is not a regular file; remove it by hand")
+        }
+        return descriptor
+    }
+
+    /// Polls `LOCK_NB` so the wait is bounded by one monotonic deadline that every retry checks
+    /// (an interrupted call included, so no path can spin past it); any error other than "held by
+    /// someone else" (a file system with no locking) is final: running unprotected would lose
+    /// updates silently.
+    private func acquire(_ descriptor: Int32) throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .milliseconds(Int(lockTimeoutSeconds * 1000))
+        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            let code = errno
+            guard code == EWOULDBLOCK || code == EAGAIN || code == EINTR else { throw Self.failure("lock", code) }
+            guard clock.now < deadline else {
+                throw TamgaOfflineError.stateBackend(
+                    "timed out waiting for the offline state lock \(lockPath); another process holds it")
+            }
+            usleep(10_000)
+        }
+    }
+
     static func syncDirectoryBestEffort(_ directory: String) throws {
         let descriptor = open(directory, O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else { throw failure("sync the directory of", errno) }
@@ -48,12 +89,14 @@ extension OfflineFileStateBackend {
         }
     }
 
-    /// A directory, a symlink or any other non-regular entry at the state path is never
-    /// replaced or deleted: the caller removes it.
+    /// A directory or any other non-regular entry (FIFO, socket, device) at the state path is
+    /// never replaced or deleted: the caller removes it. A symbolic link is different: the rename
+    /// replaces the link itself and never follows it, so planting one cannot block recovery.
     private func refuseNonRegularEntry() throws {
         var status = stat()
         guard lstat(path, &status) == 0 else { return }
-        guard (status.st_mode & S_IFMT) == S_IFREG else {
+        let kind = status.st_mode & S_IFMT
+        guard kind == S_IFREG || kind == S_IFLNK else {
             throw TamgaOfflineError.stateBackend(
                 "\(path) is not a regular file; the SDK never deletes it, remove it by hand and retry")
         }

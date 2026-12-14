@@ -52,33 +52,65 @@ enum OfflineBundle {
         return decoder
     }
 
-    private struct Envelope: Decodable {
+    private struct Envelope: Codable {
         let enc: String
         let sig: String
         let alg: String
     }
 
-    /// Steps 1 to 3 of the import order: envelope, signature, then payload shape. Every failure
-    /// is the bare `TamgaOfflineError.bundleInvalid`, so nothing about an unauthenticated file
-    /// (its size, armour, `alg`, encoding or signer) can be probed.
+    /// A verified envelope: the decoded payload and the canonical text to store.
+    struct Opened {
+        let payload: OfflineBundlePayload
+        /// The signed `enc` and `sig` re-armoured at 64 columns: unknown members, whitespace and
+        /// any padding of the imported text are gone, so a hostile file cannot grow the sealed
+        /// record toward its size cap.
+        let canonical: String
+    }
+
+    /// Steps 1 to 3 of the import order: envelope, signature, payload shape. Every failure is
+    /// the bare `TamgaOfflineError.bundleInvalid`, so nothing about an unauthenticated file (its
+    /// size, armour, `alg`, encoding or signer) can be probed.
     ///
     /// `liveOnly` restricts the signer to keys with status `active`: a bundle being imported is
     /// fresh. A bundle already installed may predate a key rotation, so verifying it accepts any
     /// key in the set.
-    static func open(_ text: String, keys: [TamgaSigningKey], liveOnly: Bool) throws -> OfflineBundlePayload {
+    static func open(_ text: String, keys: [TamgaSigningKey], liveOnly: Bool) throws -> Opened {
         guard text.utf8.count <= maxBytes, let body = armourBody(text),
               let envelopeJSON = Data(base64Encoded: body), StrictJSON.failure(envelopeJSON) == nil,
               let envelope = try? JSONDecoder().decode(Envelope.self, from: envelopeJSON),
               envelope.alg == algorithm,
-              let signature = Data(base64Encoded: envelope.sig),
+              let signature = canonicalBase64(envelope.sig),
               verify(enc: envelope.enc, signature: signature, keys: keys, liveOnly: liveOnly),
-              let payloadJSON = Data(base64Encoded: envelope.enc), StrictJSON.failure(payloadJSON) == nil,
+              let payloadJSON = canonicalBase64(envelope.enc), StrictJSON.failure(payloadJSON) == nil,
               let payload = try? snakeCaseDecoder.decode(OfflineBundlePayload.self, from: payloadJSON),
-              payload.validateShape()
+              payload.validateShape(), let canonical = canonicalText(enc: envelope.enc, sig: envelope.sig)
         else {
             throw TamgaOfflineError.bundleInvalid
         }
-        return payload
+        return Opened(payload: payload, canonical: canonical)
+    }
+
+    /// Decodes strictly: no whitespace or foreign characters, and no non-zero padding bits, so the
+    /// text re-encodes to exactly itself. That is what keeps the stored copy of a bundle from
+    /// carrying anything the signature does not cover.
+    private static func canonicalBase64(_ text: String) -> Data? {
+        guard let data = Data(base64Encoded: text), data.base64EncodedString() == text else { return nil }
+        return data
+    }
+
+    private static func canonicalText(enc: String, sig: String) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let json = try? encoder.encode(Envelope(enc: enc, sig: sig, alg: algorithm)) else { return nil }
+        let body = json.base64EncodedString()
+        var lines = [header]
+        var rest = Substring(body)
+        while !rest.isEmpty {
+            lines.append(String(rest.prefix(64)))
+            rest = rest.dropFirst(64)
+        }
+        lines.append(footer)
+        return lines.joined(separator: "\n") + "\n"
     }
 
     private static func verify(enc: String, signature: Data, keys: [TamgaSigningKey], liveOnly: Bool) -> Bool {

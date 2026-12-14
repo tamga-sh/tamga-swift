@@ -94,6 +94,24 @@ struct OfflineStateTests {
         #expect(try fixture.activator.importBundle(bundle).bundle.kind == .activate)
     }
 
+    @Test("the installed bundle is stored canonically: padding in the imported text does not grow the record")
+    func canonicalStorage() throws {
+        let plain = try OfflineFixture()
+        let padded = try OfflineFixture()
+        let plainText = try plain.answer(plain.activator.createRequest(.activate))
+        let request = try padded.activator.createRequest(.activate)
+        let bundle = try padded.answer(request)
+        let fill = String(repeating: " \t\n", count: 150_000)
+        let swollen = bundle.replacingOccurrences(of: "BUNDLE-----\n", with: "BUNDLE-----\n" + fill)
+        #expect(swollen.utf8.count > 400_000)
+        _ = try plain.activator.importBundle(plainText)
+        _ = try padded.activator.importBundle(swollen)
+        let plainSize = try #require(plain.backend.raw).count
+        let paddedSize = try #require(padded.backend.raw).count
+        #expect(abs(plainSize - paddedSize) < 256)
+        #expect(try padded.activator.verifyInstalled().bundle.kind == .activate)
+    }
+
     @Test("the in-memory backend keeps what it is given")
     func memoryBackend() throws {
         let backend = OfflineMemoryStateBackend()

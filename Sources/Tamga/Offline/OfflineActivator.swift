@@ -70,6 +70,12 @@ public final class OfflineActivator: Sendable {
         try highWaterMark.withLock { try body(&$0) }
     }
 
+    /// `locked`, and also exclusive against every other activator or process on the same store:
+    /// `body` loads, changes and stores the record inside it, so no update is lost.
+    func mutating<T>(_ body: (inout Int64) throws -> T) throws -> T {
+        try locked { mark in try backend.withExclusiveAccess { try body(&mark) } }
+    }
+
     /// The stored record, or an empty one when nothing is stored.
     func load() throws -> OfflineStateRecord {
         guard let blob = try backend.load() else { return OfflineStateRecord() }
