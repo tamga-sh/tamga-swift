@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.9.0](https://github.com/tamga-sh/tamga-swift/compare/v1.8.1...v1.9.0) (2026-12-15)
+
+
+### Features
+
+* add offline activation ([a9a79c7](https://github.com/tamga-sh/tamga-swift/commit/a9a79c76b83655f080b47bd98f0bc65dd1f8686b))
+
+
+### Bug Fixes
+
+* offline G-INT follow-ups (A39-A45, A47) ([1cede51](https://github.com/tamga-sh/tamga-swift/commit/1cede51a11e21480a78884d49e27015bc9b69ecd))
+
 ## [1.8.1](https://github.com/tamga-sh/tamga-swift/compare/v1.8.0...v1.8.1) (2026-12-11)
 
 
