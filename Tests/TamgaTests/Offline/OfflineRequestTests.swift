@@ -46,7 +46,7 @@ struct OfflineRequestTests {
             #expect(Self.digest(of: text) == vector.digest, "\(vector.name)")
             built += 1
         }
-        #expect(built == 12)
+        #expect(built == 13)
     }
 
     @Test("upper-case ids are refused at build time, though the server would take them")
