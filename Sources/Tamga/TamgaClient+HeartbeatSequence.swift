@@ -22,7 +22,12 @@ extension TamgaClient {
     public func pingHeartbeat(
         machineId: String, identity: InstallationIdentity
     ) async throws -> HeartbeatPing {
-        await identity.gate.acquire()
+        do {
+            try await identity.gate.acquire()
+        } catch {
+            throw TamgaError.transport(
+                message: "Cancelled while waiting for an earlier heartbeat.", underlying: error)
+        }
         do {
             let ping = try await exchangeSequence(machineId: machineId, identity: identity)
             await identity.gate.release()

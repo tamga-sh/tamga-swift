@@ -10,7 +10,9 @@ import Foundation
 /// (`TamgaClient.pingHeartbeat(machineId:identity:)`) lets the server notice.
 ///
 /// Keep one instance per process for one store: heartbeats made through one instance are
-/// serialised, so two schedulers cannot send the same sequence value twice.
+/// serialised, so two schedulers cannot send the same sequence value twice. The store is not
+/// locked across a heartbeat, so processes that share it must call
+/// `pingHeartbeat(machineId:identity:)` under a cross-process lock of their own.
 public final class InstallationIdentity: Sendable {
     /// `metadata.fingerprint.scheme` for a machine activated with this identity.
     public static let scheme = "tamga-install-v1"
@@ -67,7 +69,9 @@ public final class InstallationIdentity: Sendable {
 
     func save(sequence: String, machineId: String) throws {
         try state.withExclusiveAccess {
-            var record = InstallationRecord(installationId: installationId)
+            // Decoded first, so a record that is no longer ours is refused rather than replaced.
+            var record = try state.load().map(InstallationRecord.decode)
+                ?? InstallationRecord(installationId: installationId)
             record.machineId = machineId
             record.sequence = sequence
             try state.store(try record.encoded())
@@ -109,24 +113,44 @@ private struct InstallationRecord: Codable {
     }
 }
 
-/// A first-in, first-out lock that may be held across an `await`.
+/// A first-in, first-out lock that may be held across an `await`. A cancelled waiter leaves the
+/// queue and `acquire` throws `CancellationError`.
 actor AsyncGate {
     private var held = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [(id: Int, continuation: CheckedContinuation<Void, any Error>)] = []
+    private var nextId = 0
 
-    func acquire() async {
+    func acquire() async throws {
+        try Task.checkCancellation()
         guard held else {
             held = true
             return
         }
-        await withCheckedContinuation { waiters.append($0) }
+        let id = nextId
+        nextId += 1
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiters.append((id, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.abandon(id) }
+        }
     }
 
     func release() {
         if waiters.isEmpty {
             held = false
         } else {
-            waiters.removeFirst().resume()
+            waiters.removeFirst().continuation.resume()
         }
+    }
+
+    private func abandon(_ id: Int) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 }

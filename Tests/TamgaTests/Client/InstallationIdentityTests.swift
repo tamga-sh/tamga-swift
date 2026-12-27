@@ -125,6 +125,35 @@ struct InstallationIdentityTests {
     }
 }
 
+@Suite("Installation identity storage")
+struct InstallationStorageTests {
+    @Test("saving a sequence does not replace a record that is no longer ours")
+    func saveRefusesAForeignRecord() throws {
+        let store = OfflineMemoryStateBackend()
+        let identity = try InstallationIdentity(state: store)
+        try store.store(Data("something else".utf8))
+
+        #expect(throws: TamgaInstallationError.self) {
+            try identity.save(sequence: "seq-1", machineId: "mach-1")
+        }
+        #expect(try store.load() == Data("something else".utf8))
+    }
+
+    @Test("a cancelled waiter leaves the gate usable", .timeLimit(.minutes(1)))
+    func cancelledWaiterLeavesTheGate() async throws {
+        let gate = AsyncGate()
+        try await gate.acquire()
+        let waiter = Task { try await gate.acquire() }
+        waiter.cancel()
+
+        await #expect(throws: CancellationError.self) { try await waiter.value }
+
+        await gate.release()
+        try await gate.acquire()
+        await gate.release()
+    }
+}
+
 @Suite("Heartbeat sequence")
 struct HeartbeatSequenceTests {
     @Test("the first ping sends null, the next one the stored value")
@@ -147,7 +176,8 @@ struct HeartbeatSequenceTests {
 
         let sentFirst = try await meta(performer, request: 0)
         let sentSecond = try await meta(performer, request: 1)
-        #expect(sentFirst["sequence"] is NSNull)
+        let firstIsNull = sentFirst["sequence"] is NSNull
+        #expect(firstIsNull)
         #expect(sentSecond["sequence"] as? String == "seq-1")
         let boot = try #require(sentFirst["boot"] as? String)
         #expect(boot == sentSecond["boot"] as? String)
@@ -165,7 +195,9 @@ struct HeartbeatSequenceTests {
         _ = try await client.pingHeartbeat(machineId: "mach-1", identity: identity)
         _ = try await client.pingHeartbeat(machineId: "mach-2", identity: identity)
 
-        #expect(try await meta(performer, request: 1)["sequence"] is NSNull)
+        let sent = try await meta(performer, request: 1)
+        let isNull = sent["sequence"] is NSNull
+        #expect(isNull)
     }
 
     @Test("a suspicious status is returned, not thrown")
