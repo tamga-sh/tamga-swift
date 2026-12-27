@@ -103,6 +103,47 @@ an Enterprise feature: a Community server answers `402 EE_REQUIRED`, an unknown 
 `400 ENVIRONMENT_INVALID`, and a credential that may not reach it `403 ENVIRONMENT_FORBIDDEN`.
 The code the server resolved is in `APIError.responseMetadata.tamgaEnvironment`.
 
+## Licensing in containers
+
+A container, a Kubernetes pod, an auto-scaled instance or a cloned VM template has no hardware id
+that means anything. Give the installation its own identity instead: a random id, generated once,
+kept in storage you choose, and hashed into the fingerprint.
+
+```swift
+// A volume that outlives the container. Any OfflineStateBackend works (a keychain, a database).
+let store = try InstallationIdentity.fileBackend(directory: "/var/lib/myapp")
+let identity = try InstallationIdentity(state: store)
+
+let options = CreateMachineOptions(installationIdentity: identity, licenseId: licenseId)
+let activation = try await client.activateMachine(options)
+
+let scheduler = HeartbeatScheduler(
+    client: client, machineId: activation.machine.id, identity: identity,
+    onTick: { _, error in if let error { log(error) } },
+    onSequence: { sequence in if !sequence.isOK { log(sequence.status) } })
+await scheduler.start()
+```
+
+The identity is only as durable as the store. Without a persistent volume every restart is a new
+machine and takes a new seat until the old one is deleted or culled.
+
+### Heartbeat sequence
+
+Each heartbeat made with an identity presents the value the server issued for the previous one,
+stored before the call returns. A copy of the store, or a restored snapshot, presents a value that
+is already used, and the server reports `.duplicate`, `.regressed`, `.unknown` or `.reset`. The
+client only reports it (`onSequence`, `HeartbeatPing.sequence`); the policy decides the
+consequence, and under its restricting response validation eventually answers
+`ValidationCode.cloneDetected`. `Machine.cloneStatus` shows the server's current view. A scheduler
+built without `identity` sends exactly the heartbeat it always sent.
+
+### Replicas and stateless workloads
+
+Replicas must not share one identity: two processes advancing one sequence look exactly like a
+clone. Give each replica its own volume. Where a workload has no storage at all, do not activate a
+machine per instance: validate the licence, or let one stateful service hold the activation and
+have the stateless replicas take a short lease from it.
+
 ## Release artifacts
 
 An artifact is the payload of a release — the file an updater actually downloads. Listing and
@@ -179,8 +220,8 @@ Two ways to get a fingerprint, and the SDK never mixes them:
 - **Hardware** (`HardwareFingerprintDetector`): the SDK reads one hardware source, hashes it with
   your account UUID, and tells you which source it used and how strong it is.
 - **Custom** (`TamgaFingerprint.compute`, above): you choose the components. Use this for
-  containers, Kubernetes (use a deployment id), auto-scaling groups, CI runners and per-user
-  licensing, where the machine is not the unit you license.
+  CI runners and per-user licensing, where the machine is not the unit you license. For containers,
+  Kubernetes and auto-scaling groups see [Licensing in containers](#licensing-in-containers).
 
 ```swift
 // Off the main actor: detect() reads files or calls IOKit and blocks until they return.
@@ -959,15 +1000,17 @@ deliberate boundaries, not oversights.
 
 - **Machine fingerprints in containers and fleets.** Hardware detection is opt-in and has no answer
   for a container, a Kubernetes pod or an auto-scaled instance (a cloned VM template shares its
-  hardware ids, a container has none): use a deployment id with `TamgaFingerprint.compute` there.
-  See [Machine fingerprints](#machine-fingerprints) and
+  hardware ids, a container has none): use `InstallationIdentity` or a deployment id there.
+  See [Licensing in containers](#licensing-in-containers),
+  [Machine fingerprints](#machine-fingerprints) and
   [Fingerprint canonicalisation](#fingerprint-canonicalisation).
 - **Embedding the account public key.** Rotation and key-id handling are no longer yours: pass a
   `[TamgaSigningKey]` compiled into your build to the offline verifiers and they select the key the
   file names. See [Key rotation](#key-rotation) and the [trust anchor](#secure-integration-checklist) rule.
-- **Persistence.** Nothing is written to disk. Storing `.lic`/`.machine` files, deciding when to
-  refresh them, and securing the license key in the keychain are yours. The only cache is the
-  60-second in-memory entitlement cache, which does not survive a restart.
+- **Persistence.** The online client writes nothing to disk on its own. The offline activator and
+  `InstallationIdentity` write only to the store you give them. Storing `.lic`/`.machine` files,
+  deciding when to refresh them, and securing the license key in the keychain are yours. The only
+  cache is the 60-second in-memory entitlement cache, which does not survive a restart.
 - **Grace periods and offline policy**, and **enforcement**: a `ValidationCode` says what happened,
   not what your app should do about it.
 - **Deciding what to do with a machine whose activation could not be validated.** If
@@ -992,7 +1035,7 @@ deliberate boundaries, not oversights.
   different one, and match it exactly. One consequence rides along: any request carrying an
   `Origin` makes `quickValidate` skip its `last_validated_at` write, so under cookie auth that
   write does not happen.
-- **5 of the 24 `ValidationCode` values are unreachable.** All 24 are modelled;
+- **5 of the 23 `ValidationCode` values are unreachable.** All 23 are modelled;
   `ValidationCode.isReachable` reports which. Do not build behaviour on an unreachable one.
   `heartbeatNotStarted`, `heartbeatDead` (fingerprint scope under `requireHeartbeat`) and
   `tooManyUsers` are reachable since the API patch.
@@ -1207,6 +1250,18 @@ This release follows it with no compatibility mode:
   fingerprint throws `.fingerprintMismatch`, on every entry point. Key status is an allowlist:
   a key is live only with `status == "active"` and no `retired` date, so a fetched key with a
   missing, unknown or differently cased status is not live (`isRetired` is `!isLive`).
+
+## Live server tests
+
+`swift test` runs against mocks. The `Live server` suite also activates a machine, sends two
+heartbeats and deactivates it on a real Tamga server, and runs only when all three variables are
+set. The licence's policy must allow licence-key authentication, a free machine seat is needed, and
+the server must support heartbeat sequences.
+
+```sh
+TAMGA_TEST_URL=https://api.example.com TAMGA_TEST_ACCOUNT=<account-uuid> \
+TAMGA_TEST_LICENSE_KEY=<key> swift test --filter LiveServerTests
+```
 
 ## Documentation
 
