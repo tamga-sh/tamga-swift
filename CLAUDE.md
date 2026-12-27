@@ -360,9 +360,17 @@ specification covers the full set, including analytics/EE items that don't touch
 - **Don't set the SDK's default timeout to the server's.** The server's `TimeoutLayer` is 30s; an
   equal client deadline races it and usually wins, throwing away the server's `504` and the
   `x-request-id` that is the only correlation handle for a slow-request report.
-- **`Tamga-Environment` request header does nothing server-side.** It's a planned EE feature with
-  no request-parsing code path yet. Don't expose a client-facing "environment" request option that
-  implies it's honored today.
+- **`Tamga-Environment` is implemented** (EE on the server). Set it with the `environment:` argument
+  of `TamgaClient`; it is never sent to the presigned download host.
+- **The session-cookie `Origin` must equal the server's `TAMGA_CONSOLE_ORIGIN`** (default
+  `https://console.tamga.sh`); `defaultPortalOrigin` keeps its public name.
+- **Verified download and installation identity (tamga-api plan 22).** `ArtifactFetching.swift`,
+  `ArtifactVerification.swift`, `TamgaClient+VerifiedDownload.swift` check size and checksum while
+  streaming and refuse redirects. `InstallationIdentity.swift`, `HeartbeatSequence.swift`,
+  `TamgaClient+HeartbeatSequence.swift` carry the `tamga-install-v1` identity and the heartbeat
+  sequence. The server detects clones by sequence conflicts, not by the boot value; processes that
+  share one identity must share its storage under a lock of their own (the SDK does not hold a
+  cross-process lock across load, ping and save). `CLONE_DETECTED` is `ValidationCode.cloneDetected`.
 - **Fresh policies default to non-existent enum variants.** `overage_strategy` defaults to the
   literal string `"DENY_ACCESS"` and `heartbeat_resurrection_strategy` to `"NO_RESURRECTION"` —
   neither is a real variant of `OverageStrategy`/`HeartbeatResurrectionStrategy`. The server
