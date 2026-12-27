@@ -145,7 +145,7 @@ sustained conflicts make it `.confirmed`. What happens then is the policy's choi
 `ValidationCode.cloneDetected` is answered only by a validation scoped to the machine's
 fingerprint, under a policy with `clone_response: RESTRICT`. A license key cannot delete a
 confirmed machine: the server answers `409 CLONE_STATUS_LOCKED`, so releasing that seat takes a
-vendor credential.
+vendor credential. The dead-heartbeat cull does not remove a confirmed machine either.
 
 ### Replicas and stateless workloads
 

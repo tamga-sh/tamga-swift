@@ -62,20 +62,29 @@ public final class InstallationIdentity: Sendable {
     func storedSequence(for machineId: String) throws -> String? {
         try state.withExclusiveAccess {
             guard let data = try state.load() else { return nil }
-            let record = try InstallationRecord.decode(data)
+            let record = try ownRecord(data)
             return record.machineId == machineId ? record.sequence : nil
         }
     }
 
     func save(sequence: String, machineId: String) throws {
         try state.withExclusiveAccess {
-            // Decoded first, so a record that is no longer ours is refused rather than replaced.
-            var record = try state.load().map(InstallationRecord.decode)
+            // Read first, so a record that is no longer ours is refused rather than replaced.
+            var record = try state.load().map(ownRecord)
                 ?? InstallationRecord(installationId: installationId)
             record.machineId = machineId
             record.sequence = sequence
             try state.store(try record.encoded())
         }
+    }
+
+    /// Decodes `data` and refuses another installation's record.
+    private func ownRecord(_ data: Data) throws -> InstallationRecord {
+        let record = try InstallationRecord.decode(data)
+        guard record.installationId == installationId else {
+            throw TamgaInstallationError.unreadableState
+        }
+        return record
     }
 }
 

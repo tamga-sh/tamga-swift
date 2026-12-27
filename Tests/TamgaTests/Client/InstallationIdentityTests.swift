@@ -139,6 +139,25 @@ struct InstallationStorageTests {
         #expect(try store.load() == Data("something else".utf8))
     }
 
+    @Test("another installation's record is neither read nor replaced")
+    func refusesAnotherInstallationsRecord() throws {
+        let store = OfflineMemoryStateBackend()
+        let identity = try InstallationIdentity(state: store)
+        let other = OfflineMemoryStateBackend()
+        _ = try InstallationIdentity(state: other)
+        let foreign = try #require(try other.load())
+        try store.store(foreign)
+
+        #expect(throws: TamgaInstallationError.self) {
+            _ = try identity.storedSequence(for: "mach-1")
+        }
+        #expect(throws: TamgaInstallationError.self) {
+            try identity.save(sequence: "seq-1", machineId: "mach-1")
+        }
+        let after = try store.load()
+        #expect(after == foreign)
+    }
+
     @Test("a cancelled waiter leaves the gate usable", .timeLimit(.minutes(1)))
     func cancelledWaiterLeavesTheGate() async throws {
         let gate = AsyncGate()
