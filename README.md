@@ -125,9 +125,29 @@ let (fileURL, _) = try await URLSession.shared.download(from: download.url)
 default answer is a `303 See Other` pointing at object storage. This SDK refuses redirects outright,
 so `downloadArtifact` asks for `?redirect=false` and gets the presigned URL back in the body
 instead — no 3xx is generated at all, which holds regardless of which HTTP client you inject.
-The URL authenticates itself through its query string and needs no header of yours. Nothing is
-streamed through the SDK — a real installer routinely exceeds the client's 32 MiB response cap, and
-`Artifact.checksum` is yours to verify against the bytes you receive.
+The URL authenticates itself through its query string and needs no header of yours. A real
+installer routinely exceeds the client's 32 MiB response cap, so these bytes never pass through the
+API transport. If you fetch the URL yourself, `Artifact.checksum` is yours to verify.
+
+### Verified downloads
+
+Prefer letting the SDK fetch and check the file:
+
+```swift
+let destination = URL(fileURLWithPath: "/tmp/update.dmg")
+try await client.downloadArtifact(artifact.id, to: destination)
+// The file exists only if its bytes matched the published checksum and size.
+```
+
+`downloadArtifact(_:into:)` streams into a closure instead. It has already received data when a
+mismatch is found, so trust nothing it wrote until the call returns. A mismatch is
+`TamgaArtifactError.integrityMismatch`, and partial files are removed. An artifact with no SHA-256,
+SHA-384 or SHA-512 checksum is refused with `.notVerifiable` before anything is downloaded; the size
+is checked only when one is published. The default `URLSessionArtifactFetcher` sends no credential,
+follows no redirect and gives up after 45 seconds without data, not after a total duration; pass
+your own `ArtifactFetching` for a proxy or a pinned session. The checksum comes from the same API
+reply as the URL, so it protects against corruption and a tampered object store, not against a
+compromised API.
 
 `ttl` is the URL's lifetime in seconds, between `TamgaClient.minimumDownloadTTLSeconds` (60) and
 `TamgaClient.maximumDownloadTTLSeconds` (604800, one week). Omit it for the server's 300-second
