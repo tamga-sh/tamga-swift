@@ -76,7 +76,8 @@ public enum ValidationCode: Equatable, Sendable {
     /// A code this SDK release does not recognize, carrying the raw wire value.
     case unknown(String)
 
-    /// `CLONE_DETECTED`: the policy restricts suspected clones and the grace period has passed.
+    /// `CLONE_DETECTED`: answered by a fingerprint-scoped validation of a cloned machine, under a
+    /// policy with `clone_response: RESTRICT`, once the grace period has passed.
     /// A constant rather than a case, so that adding it breaks no exhaustive `switch`; compare
     /// with `==`.
     public static let cloneDetected = ValidationCode.unknown("CLONE_DETECTED")

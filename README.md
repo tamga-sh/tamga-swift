@@ -130,19 +130,35 @@ machine and takes a new seat until the old one is deleted or culled.
 ### Heartbeat sequence
 
 Each heartbeat made with an identity presents the value the server issued for the previous one,
-stored before the call returns. A copy of the store, or a restored snapshot, presents a value that
-is already used, and the server reports `.duplicate`, `.regressed`, `.unknown` or `.reset`. The
-client only reports it (`onSequence`, `HeartbeatPing.sequence`); the policy decides the
-consequence, and under its restricting response validation eventually answers
-`ValidationCode.cloneDetected`. `Machine.cloneStatus` shows the server's current view. A scheduler
-built without `identity` sends exactly the heartbeat it always sent.
+stored before the call returns. A copy of the store, or a restored snapshot, ends up presenting a
+value another process has already used up. The client only reports the server's answer
+(`onSequence`, `HeartbeatPing.sequence`). A scheduler built without `identity` sends exactly the
+heartbeat it always sent.
+
+### What counts as a clone
+
+A restart is not a signal, and neither is the per-process boot nonce changing back and forth on its
+own. The server detects a sequence **conflict**: a `.duplicate` or `.regressed` value presented by
+a process other than the one that advanced the sequence. The first conflict makes
+`Machine.cloneStatus` `.suspected`, which clears by itself after the policy's grace period;
+sustained conflicts make it `.confirmed`. What happens then is the policy's choice:
+`ValidationCode.cloneDetected` is answered only by a validation scoped to the machine's
+fingerprint, under a policy with `clone_response: RESTRICT`. A license key cannot delete a
+confirmed machine: the server answers `409 CLONE_STATUS_LOCKED`, so releasing that seat takes a
+vendor credential.
 
 ### Replicas and stateless workloads
 
-Replicas must not share one identity: two processes advancing one sequence look exactly like a
-clone. Give each replica its own volume. Where a workload has no storage at all, do not activate a
-machine per instance: validate the licence, or let one stateful service hold the activation and
-have the stateless replicas take a short lease from it.
+- **Replicas** should each have their own identity and storage (and so their own seat). Copies of
+  one record are exactly what gets detected.
+- **Sharing one identity** between processes works only through storage they really share, with a
+  cross-process lock that works there, held over the whole load, ping and save. The SDK does not
+  do that for you: it locks the store around the load and around the save, not across the
+  request. Take a lock of your own (not the backend's lock file) around each
+  `pingHeartbeat(machineId:identity:)` call, and do not use the scheduler for a shared identity.
+- **Stateless workloads** have nowhere to keep an identity: do not activate a machine per
+  instance. Validate the licence, or let one stateful service hold the activation and have the
+  stateless replicas take a short lease from it.
 
 ## Release artifacts
 
@@ -185,7 +201,10 @@ mismatch is found, so trust nothing it wrote until the call returns. A mismatch 
 `TamgaArtifactError.integrityMismatch`, and partial files are removed. An artifact with no SHA-256,
 SHA-384 or SHA-512 checksum is refused with `.notVerifiable` before anything is downloaded; the size
 is checked only when one is published. The default `URLSessionArtifactFetcher` sends no credential,
-follows no redirect and gives up after 45 seconds without data, not after a total duration; pass
+follows no redirect and gives up after 45 seconds without data, not after a total duration. It
+cannot verify an object stored with `Content-Encoding: gzip`, which `URLSession` decompresses.
+`maxBytes:` caps the size (no cap by default, so an artifact that publishes no size is unbounded).
+Pass
 your own `ArtifactFetching` for a proxy or a pinned session. The checksum comes from the same API
 reply as the URL, so it protects against corruption and a tampered object store, not against a
 compromised API.
@@ -1028,7 +1047,7 @@ deliberate boundaries, not oversights.
   fails `401 LICENSE_NOT_ALLOWED`. That is a policy configuration precondition — retrying it, or
   asking the user for a different key, accomplishes nothing.
 - **Session-cookie auth needs an `Origin`, and the failure mode hides that.** The server does not
-  reject a cookie whose `Origin` does not match its configured portal origin — it *ignores* the
+  reject a cookie whose `Origin` does not match its configured console origin — it *ignores* the
   cookie and treats the request as anonymous, so the `401` you get back says no credentials were
   provided. `TamgaClient` now sends the header for `AuthTransport.sessionCookie` and for no other
   transport, defaulting to `TamgaClient.defaultPortalOrigin`; pass `origin:` if your server sets a
