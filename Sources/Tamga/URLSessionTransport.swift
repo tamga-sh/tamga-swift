@@ -74,6 +74,8 @@ final class SessionPolicyDelegate: NSObject, URLSessionDataDelegate, @unchecked 
     private let maxResponseBytes: Int
     private let lock = NSLock()
     private var states: [Int: State] = [:]
+    /// Outcomes of tasks that ended before `register`: a task cancelled up front.
+    private var orphans: [Int: any Error] = [:]
 
     init(maxResponseBytes: Int) {
         self.maxResponseBytes = maxResponseBytes
@@ -83,8 +85,14 @@ final class SessionPolicyDelegate: NSObject, URLSessionDataDelegate, @unchecked 
     func register(task: URLSessionTask,
                   continuation: CheckedContinuation<(Data, HTTPURLResponse), any Error>) {
         lock.lock()
-        defer { lock.unlock() }
-        states[task.taskIdentifier] = State(continuation: continuation)
+        let early = orphans.removeValue(forKey: task.taskIdentifier)
+        if early == nil {
+            states[task.taskIdentifier] = State(continuation: continuation)
+        }
+        lock.unlock()
+        if let early {
+            continuation.resume(throwing: early)
+        }
     }
 
     /// Resumes a task's continuation exactly once and forgets its state.
@@ -156,6 +164,9 @@ final class SessionPolicyDelegate: NSObject, URLSessionDataDelegate, @unchecked 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         lock.lock()
         let state = states[task.taskIdentifier]
+        if state == nil {
+            orphans[task.taskIdentifier] = error ?? URLError(.cancelled)
+        }
         lock.unlock()
         guard let state else { return }
 
