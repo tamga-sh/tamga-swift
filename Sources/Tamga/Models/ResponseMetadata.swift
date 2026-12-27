@@ -9,9 +9,6 @@ import FoundationNetworking
 /// A missing header is the empty string rather than an error -- this is
 /// support and debugging metadata, not something correctness depends on.
 ///
-/// Deliberately not modeled: `Tamga-Environment`, a planned feature no server
-/// code path reads yet.
-///
 /// `X-RateLimit-*` is not modeled either, but **not** for the reason this
 /// comment used to give. It said those headers were "present in the server's
 /// CORS allowlist only, never set by a handler". That was true once and is not
@@ -31,8 +28,13 @@ public struct ResponseMetadata: Equatable, Sendable {
     /// `X-Request-Id`. Log this: it correlates a client-side error with
     /// server-side logs.
     public let requestId: String
+    /// `Tamga-Environment` -- the code of the environment an environment-scoped
+    /// request resolved to, empty otherwise.
+    public let tamgaEnvironment: String
 
-    init(tamgaVersion: String?, tamgaEdition: String?, tamgaMode: String?, requestId: String?) {
+    init(tamgaVersion: String?, tamgaEdition: String?, tamgaMode: String?, requestId: String?,
+         tamgaEnvironment: String? = nil) {
+        self.tamgaEnvironment = tamgaEnvironment ?? ""
         self.tamgaVersion = tamgaVersion ?? ""
         self.tamgaEdition = tamgaEdition ?? ""
         self.tamgaMode = tamgaMode ?? ""
@@ -44,7 +46,8 @@ public struct ResponseMetadata: Equatable, Sendable {
             tamgaVersion: response.value(forHTTPHeaderField: "Tamga-Version"),
             tamgaEdition: response.value(forHTTPHeaderField: "Tamga-Edition"),
             tamgaMode: response.value(forHTTPHeaderField: "Tamga-Mode"),
-            requestId: response.value(forHTTPHeaderField: "X-Request-Id")
+            requestId: response.value(forHTTPHeaderField: "X-Request-Id"),
+            tamgaEnvironment: response.value(forHTTPHeaderField: "Tamga-Environment")
         )
     }
 }

@@ -89,6 +89,8 @@ struct Transport: Sendable {
     private let userAgent: String
     private let auth: AuthTransport
     private let origin: String?
+    /// `Tamga-Environment`, sent with every credentialed request when set.
+    let environment: String?
     private let maxRetries: Int
     private let maxResponseBytes: Int
     let responseSigning: ResponseSigning?
@@ -106,6 +108,7 @@ struct Transport: Sendable {
         userAgent: String,
         auth: AuthTransport,
         origin: String? = nil,
+        environment: String? = nil,
         maxRetries: Int,
         maxResponseBytes: Int = Transport.maxResponseBytes,
         responseSigning: ResponseSigning? = nil,
@@ -122,6 +125,7 @@ struct Transport: Sendable {
         self.userAgent = userAgent
         self.auth = auth
         self.origin = origin
+        self.environment = environment
         self.maxRetries = maxRetries
         self.maxResponseBytes = maxResponseBytes
         self.jitterMilliseconds = jitterMilliseconds
@@ -355,6 +359,10 @@ struct Transport: Sendable {
         request.setValue(Self.sanitizeVersion(apiVersion), forHTTPHeaderField: "Tamga-Version")
         if let otp, !otp.isEmpty {
             request.setValue(otp, forHTTPHeaderField: "Tamga-OTP")
+        }
+        // The anonymous health probe names no environment, like it sends no credential.
+        if sendsCredential, let environment, !environment.isEmpty {
+            request.setValue(environment, forHTTPHeaderField: "Tamga-Environment")
         }
         // Content-Type only when there is a body, so a bodyless POST does not
         // advertise a payload it is not sending.

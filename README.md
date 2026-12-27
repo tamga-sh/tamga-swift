@@ -94,6 +94,15 @@ failure is a case of [`TamgaCheckoutError`](Sources/Tamga/Errors.swift); nothing
 returns an unverified `License`. For a licence file **and** its machine file, prefer
 `TamgaOffline.verifyLicenseAndMachine` (see the checklist below).
 
+## Environments (EE)
+
+Pass `environment:` (an environment id or code) to `TamgaClient` and every request carries the
+`Tamga-Environment` header; the anonymous health probe is the one exception. An environment-scoped
+read or write needs it, because without it a write lands outside every environment. Environments are
+an Enterprise feature: a Community server answers `402 EE_REQUIRED`, an unknown value
+`400 ENVIRONMENT_INVALID`, and a credential that may not reach it `403 ENVIRONMENT_FORBIDDEN`.
+The code the server resolved is in `APIError.responseMetadata.tamgaEnvironment`.
+
 ## Release artifacts
 
 An artifact is the payload of a release — the file an updater actually downloads. Listing and

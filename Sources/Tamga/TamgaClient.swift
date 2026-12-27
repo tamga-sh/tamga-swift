@@ -117,6 +117,9 @@ public struct TamgaClient: Sendable {
     ///     One account serves every product, so set it.
     ///   - responseSigning: Ask for, and verify, signed validation replies with a
     ///     key set compiled into your build. Set `require: true`.
+    ///   - environment: An environment id or code, sent as `Tamga-Environment`
+    ///     on every request except the anonymous health probe. An EE feature: a
+    ///     CE server answers `402 EE_REQUIRED`. `nil` or empty sends nothing.
     public init(
         accountId: String,
         auth: AuthTransport,
@@ -128,7 +131,8 @@ public struct TamgaClient: Sendable {
         timeout: TimeInterval = TamgaClient.defaultTimeout,
         maxResponseBytes: Int = TamgaClient.defaultMaxResponseBytes,
         productId: String? = nil,
-        responseSigning: ResponseSigning? = nil
+        responseSigning: ResponseSigning? = nil,
+        environment: String? = nil
     ) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
@@ -149,7 +153,7 @@ public struct TamgaClient: Sendable {
                   performer: URLSessionTransport(configuration: configuration,
                                                  maxResponseBytes: maxResponseBytes),
                   maxResponseBytes: maxResponseBytes, productId: productId,
-                  responseSigning: responseSigning)
+                  responseSigning: responseSigning, environment: environment)
     }
 
     /// Creates a client over a caller-supplied request performer.
@@ -170,7 +174,8 @@ public struct TamgaClient: Sendable {
         responseSigning: ResponseSigning? = nil,
         jitterMilliseconds: @escaping @Sendable () -> UInt64 = { UInt64.random(in: 0..<1000) },
         now: @escaping @Sendable () -> Date = { Date() },
-        nonceGenerator: (@Sendable () -> String)? = nil
+        nonceGenerator: (@Sendable () -> String)? = nil,
+        environment: String? = nil
     ) {
         self.productId = productId
         self.transport = Transport(
@@ -182,6 +187,7 @@ public struct TamgaClient: Sendable {
             userAgent: Self.userAgent,
             auth: auth,
             origin: origin,
+            environment: environment,
             maxRetries: max(0, maxRetries),
             maxResponseBytes: maxResponseBytes,
             responseSigning: responseSigning,
