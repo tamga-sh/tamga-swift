@@ -7,8 +7,8 @@ import Foundation
 /// field is human-readable text whose wording may change between server
 /// versions -- never match on it.
 ///
-/// All 23 wire values are modeled for schema completeness, but **only 18 are
-/// reachable** against the patched server; `isReachable` reports which. Do not
+/// All 24 wire values are modeled (`CLONE_DETECTED` as the `cloneDetected` constant), but **only 19 are
+/// reachable**; `isReachable` reports which. Do not
 /// build product behaviour on an unreachable one. An unrecognized value decodes
 /// to `.unknown` rather than failing, so a server-side addition can never break
 /// a released SDK.
