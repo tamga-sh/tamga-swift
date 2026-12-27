@@ -76,6 +76,11 @@ public enum ValidationCode: Equatable, Sendable {
     /// A code this SDK release does not recognize, carrying the raw wire value.
     case unknown(String)
 
+    /// `CLONE_DETECTED`: the policy restricts suspected clones and the grace period has passed.
+    /// A constant rather than a case, so that adding it breaks no exhaustive `switch`; compare
+    /// with `==`.
+    public static let cloneDetected = ValidationCode.unknown("CLONE_DETECTED")
+
     /// Every case with a fixed wire value, in the server's own order.
     static let knownValues: [(ValidationCode, String)] = [
         (.valid, "VALID"),
@@ -133,7 +138,7 @@ public enum ValidationCode: Equatable, Sendable {
              .tooManyUsers, .heartbeatDead, .heartbeatNotStarted:
             return true
         default:
-            return false
+            return self == Self.cloneDetected
         }
     }
 

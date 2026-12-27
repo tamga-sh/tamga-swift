@@ -12,18 +12,27 @@ enum FingerprintOrigin: Equatable, Sendable {
     case custom
     /// Detected from the machine by `HardwareFingerprintDetector`, for exactly this value.
     case hardware(FingerprintSource, value: String)
+    /// Derived from an `InstallationIdentity`, for exactly this value.
+    case installation(value: String)
 
     /// `{"scheme": "custom"}` or `{"scheme": "tamga-hw-v1", "source": ..., "strength": ...}`, for
     /// the fingerprint string that is actually being sent.
     func metadataEntry(forFingerprint fingerprint: String) -> JSONValue {
-        guard case .hardware(let source, let value) = self, value == fingerprint else {
+        switch self {
+        case .hardware(let source, let value) where value == fingerprint:
+            return .object([
+                "scheme": .string(HardwareFingerprint.scheme),
+                "source": .string(source.label),
+                "strength": .string(source.strength.rawValue)
+            ])
+        case .installation(let value) where value == fingerprint:
+            return .object([
+                "scheme": .string(InstallationIdentity.scheme),
+                "source": .string(InstallationIdentity.source)
+            ])
+        default:
             return .object(["scheme": .string("custom")])
         }
-        return .object([
-            "scheme": .string(HardwareFingerprint.scheme),
-            "source": .string(source.label),
-            "strength": .string(source.strength.rawValue)
-        ])
     }
 }
 
