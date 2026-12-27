@@ -134,6 +134,18 @@ struct VerifiedDownloadTests {
         #expect(sink.bytes.count <= filesize)
     }
 
+    @Test("maxBytes refuses a larger artifact", arguments: [Int?.some(19), Int?.none])
+    func refusesTooLarge(filesize: Int?) async throws {
+        let client = await client(checksum: Self.sha256Hex, filesize: filesize)
+        let sink = Collected()
+
+        await #expect(throws: TamgaArtifactError.tooLarge(artifactId: "art-1", limit: 18)) {
+            try await client.downloadArtifact(
+                "art-1", maxBytes: 18, fetcher: MockFetcher(chunks: Self.chunks)) { sink.append($0) }
+        }
+        #expect(sink.bytes.count <= 18)
+    }
+
     @Test("without a usable checksum nothing is downloaded", arguments: [
         String?.none, "d41d8cd98f00b204e9800998ecf8427e", "not a digest"
     ])
@@ -217,6 +229,25 @@ struct VerifiedDownloadTests {
 
         #expect(response.statusCode == 200)
         #expect(sink.bytes.count == 100_000)
+    }
+
+    @Test("a fetch cancelled before it starts still finishes", .timeLimit(.minutes(1)))
+    func cancelledBeforeStartFinishes() async throws {
+        let url = try #require(URL(string: "http://127.0.0.1:9/"))
+        let transport = URLSessionTransport(configuration: .ephemeral, maxResponseBytes: 1_000)
+        let request = URLRequest(url: url)
+
+        let buffered = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try await transport.perform(request)
+        }
+        await #expect(throws: (any Error).self) { try await buffered.value }
+
+        let streamed = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try await URLSessionArtifactFetcher().fetch(request) { _ in }
+        }
+        await #expect(throws: (any Error).self) { try await streamed.value }
     }
 
     @Test("the default fetcher does not follow a redirect")

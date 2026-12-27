@@ -22,6 +22,10 @@ public protocol ArtifactFetching: Sendable {
 ///
 /// A transfer is bounded by inactivity, not by total duration: a large installer on a slow link
 /// finishes, a stalled one fails after `idleTimeout` seconds without data.
+///
+/// `URLSession` decompresses an object stored with `Content-Encoding: gzip` even though the
+/// request asks for `identity`, so such a download fails verification. Store artifacts without a
+/// content encoding (a `.gz` file served as plain bytes is fine).
 public struct URLSessionArtifactFetcher: ArtifactFetching {
     private let idleTimeout: TimeInterval
 

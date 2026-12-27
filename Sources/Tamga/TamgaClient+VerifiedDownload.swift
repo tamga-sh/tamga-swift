@@ -22,6 +22,9 @@ extension TamgaClient {
     /// call returns. Use `downloadArtifact(_:ttl:fetcher:to:)` to have partial output removed
     /// for you. Size is checked only when the artifact publishes one.
     ///
+    /// - Parameter maxBytes: refuse a larger artifact with `.tooLarge`. `nil`, the default, sets
+    ///   no limit of its own: the download is bounded only by the published size, and not at
+    ///   all when none is published.
     /// - Returns: the artifact whose checksum the bytes matched.
     /// - Throws: `TamgaArtifactError`; whatever `sink` threw; or `TamgaError` as
     ///   `downloadArtifact(_:ttl:)` does.
@@ -29,6 +32,7 @@ extension TamgaClient {
     public func downloadArtifact(
         _ artifactId: String,
         ttl: Int? = nil,
+        maxBytes: Int64? = nil,
         fetcher: any ArtifactFetching = URLSessionArtifactFetcher(),
         into sink: @escaping @Sendable (Data) throws -> Void
     ) async throws -> Artifact {
@@ -36,9 +40,12 @@ extension TamgaClient {
         guard let checksum = ArtifactChecksum(download.artifact.checksum) else {
             throw TamgaArtifactError.notVerifiable(artifactId: artifactId)
         }
+        if let maxBytes, let size = download.artifact.filesize, size > maxBytes {
+            throw TamgaArtifactError.tooLarge(artifactId: artifactId, limit: maxBytes)
+        }
         let verifier = ArtifactVerifier(
             artifactId: artifactId, checksum: checksum,
-            expectedSize: download.artifact.filesize, write: sink)
+            expectedSize: download.artifact.filesize, maxBytes: maxBytes, write: sink)
 
         var request = URLRequest(url: download.url)
         // The published checksum is over the stored bytes, so no content coding may be applied.
@@ -71,12 +78,15 @@ extension TamgaClient {
     public func downloadArtifact(
         _ artifactId: String,
         ttl: Int? = nil,
+        maxBytes: Int64? = nil,
         fetcher: any ArtifactFetching = URLSessionArtifactFetcher(),
         to destination: URL
     ) async throws -> Artifact {
         let part = try PartFile(beside: destination)
         defer { part.discard() }
-        let artifact = try await downloadArtifact(artifactId, ttl: ttl, fetcher: fetcher) {
+        let artifact = try await downloadArtifact(
+            artifactId, ttl: ttl, maxBytes: maxBytes, fetcher: fetcher
+        ) {
             try part.append($0)
         }
         try part.commit()

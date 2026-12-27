@@ -14,6 +14,8 @@ public enum TamgaArtifactError: Error, Equatable, Sendable {
     case notVerifiable(artifactId: String)
     /// The received bytes are not the published ones. Discard whatever reached the sink.
     case integrityMismatch(artifactId: String, field: Field, expected: String, actual: String)
+    /// The artifact is larger than the caller's `maxBytes`.
+    case tooLarge(artifactId: String, limit: Int64)
     /// Object storage answered something other than `200`.
     case storageRefused(artifactId: String, status: Int)
     /// The destination file could not be written.
@@ -74,17 +76,19 @@ final class ArtifactVerifier: @unchecked Sendable {
     private let artifactId: String
     private let checksum: ArtifactChecksum
     private let expectedSize: Int64?
+    private let maxBytes: Int64?
     private let write: @Sendable (Data) throws -> Void
     private let lock = NSLock()
     private var hasher: Hasher
     private var received: Int64 = 0
     private var recorded: (any Error)?
 
-    init(artifactId: String, checksum: ArtifactChecksum, expectedSize: Int64?,
+    init(artifactId: String, checksum: ArtifactChecksum, expectedSize: Int64?, maxBytes: Int64? = nil,
          write: @escaping @Sendable (Data) throws -> Void) {
         self.artifactId = artifactId
         self.checksum = checksum
         self.expectedSize = expectedSize
+        self.maxBytes = maxBytes
         self.write = write
         switch checksum.algorithm {
         case .sha256: hasher = .sha256(SHA256())
@@ -102,6 +106,9 @@ final class ArtifactVerifier: @unchecked Sendable {
             do {
                 received += Int64(data.count)
                 if let expectedSize, received > expectedSize { throw sizeMismatch(expectedSize) }
+                if let maxBytes, received > maxBytes {
+                    throw TamgaArtifactError.tooLarge(artifactId: artifactId, limit: maxBytes)
+                }
                 update(data)
                 try write(data)
             } catch {
