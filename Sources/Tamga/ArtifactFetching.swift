@@ -56,6 +56,8 @@ private final class ArtifactStreamDelegate: NSObject, URLSessionDataDelegate, @u
     private var response: HTTPURLResponse?
     private var failure: (any Error)?
     private var continuation: CheckedContinuation<HTTPURLResponse, any Error>?
+    /// Set when the task ended before `start` could wait for it (cancelled up front).
+    private var outcome: Result<HTTPURLResponse, any Error>?
 
     init(consume: @escaping @Sendable (Data) throws -> Void) {
         self.consume = consume
@@ -63,8 +65,15 @@ private final class ArtifactStreamDelegate: NSObject, URLSessionDataDelegate, @u
     }
 
     func start(_ task: URLSessionTask, continuation: CheckedContinuation<HTTPURLResponse, any Error>) {
-        lock.withLock { self.continuation = continuation }
-        task.resume()
+        let finished = lock.withLock {
+            if outcome == nil { self.continuation = continuation }
+            return outcome
+        }
+        if let finished {
+            continuation.resume(with: finished)
+        } else {
+            task.resume()
+        }
     }
 
     func urlSession(
@@ -83,9 +92,9 @@ private final class ArtifactStreamDelegate: NSObject, URLSessionDataDelegate, @u
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        let http = response as? HTTPURLResponse
-        lock.withLock { self.response = http }
-        completionHandler(http?.statusCode == 200 ? .allow : .cancel)
+        lock.withLock { self.response = response as? HTTPURLResponse }
+        // A refusal's body is drained and dropped: only a 200 reaches `consume`.
+        completionHandler(.allow)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -100,24 +109,26 @@ private final class ArtifactStreamDelegate: NSObject, URLSessionDataDelegate, @u
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        let (continuation, failure, response) = lock.withLock {
-            let pending = self.continuation
+        lock.lock()
+        defer { lock.unlock() }
+        let answer = result(response: response ?? task.response as? HTTPURLResponse, error: error)
+        if let continuation {
             self.continuation = nil
-            return (pending, self.failure, self.response ?? task.response as? HTTPURLResponse)
-        }
-        guard let continuation else { return }
-        if let failure {
-            continuation.resume(throwing: failure)
-        } else if let response, response.statusCode != 200 {
-            // Cancelled above on purpose: the status is the answer.
-            continuation.resume(returning: response)
-        } else if let error {
-            continuation.resume(throwing: error)
-        } else if let response {
-            continuation.resume(returning: response)
+            continuation.resume(with: answer)
         } else {
-            continuation.resume(throwing: TamgaError.transport(
-                message: "Response was not an HTTP response.", underlying: nil))
+            outcome = answer
         }
+    }
+
+    /// Call with `lock` held.
+    private func result(
+        response: HTTPURLResponse?, error: (any Error)?
+    ) -> Result<HTTPURLResponse, any Error> {
+        if let failure { return .failure(failure) }
+        // A refusal is answered by its status, whatever happened to its body.
+        if let response, response.statusCode != 200 { return .success(response) }
+        if let error { return .failure(error) }
+        if let response { return .success(response) }
+        return .failure(TamgaError.transport(message: "Response was not an HTTP response.", underlying: nil))
     }
 }
