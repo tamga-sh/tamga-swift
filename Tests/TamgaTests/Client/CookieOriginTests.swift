@@ -37,12 +37,12 @@ struct CookieOriginTests {
         let request = try await requestUsing(.sessionCookie("sess-1"))
 
         #expect(header(request, "Cookie") == "Tamga-Session=sess-1")
-        #expect(header(request, "Origin") == "https://app.tamga.sh")
-        #expect(TamgaClient.defaultPortalOrigin == "https://app.tamga.sh")
+        #expect(header(request, "Origin") == "https://console.tamga.sh")
+        #expect(TamgaClient.defaultPortalOrigin == "https://console.tamga.sh")
     }
 
     /// The server compares the header for exact equality against its
-    /// `TAMGA_PORTAL_ORIGIN`, so a self-hosted portal origin has to go out
+    /// `TAMGA_CONSOLE_ORIGIN`, so a self-hosted portal origin has to go out
     /// byte for byte as configured -- no normalising, no trailing slash added
     /// or removed.
     @Test("a caller-supplied origin is sent verbatim")

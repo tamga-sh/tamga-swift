@@ -28,9 +28,9 @@ struct Transport: Sendable {
     static let defaultMaxRetries = 3
 
     /// The `Origin` sent with a session-cookie credential when the caller
-    /// names none -- the server's own `TAMGA_PORTAL_ORIGIN` default
-    /// (`config.rs:256-258`).
-    static let defaultPortalOrigin = "https://app.tamga.sh"
+    /// names none -- the server's own `TAMGA_CONSOLE_ORIGIN` default
+    /// (`config.rs`, `default_console_origin`).
+    static let defaultPortalOrigin = "https://console.tamga.sh"
 
     /// Upper bound applied to a server-supplied `Retry-After`, in seconds.
     static let maxRetryAfterSeconds = 60
@@ -136,7 +136,7 @@ struct Transport: Sendable {
     /// **Only the session-cookie credential gets one, and that narrowness is
     /// the point.** Cookie auth cannot work without it: `resolve_request_bearer`
     /// downgrades a cookie-bearing request whose `Origin` does not equal the
-    /// server's configured `portal_origin` to *unauthenticated* and returns
+    /// server's configured `console_origin` to *unauthenticated* and returns
     /// `Ok(None)` (`shared/auth/context.rs:277-289`), so the request then 401s
     /// on any non-public route with "no credentials" rather than "cookie
     /// rejected".
@@ -151,7 +151,7 @@ struct Transport: Sendable {
     /// forever.
     ///
     /// The comparison server-side is exact `HeaderValue` equality, so this must
-    /// match `TAMGA_PORTAL_ORIGIN` byte for byte -- scheme, host, and port, no
+    /// match `TAMGA_CONSOLE_ORIGIN` byte for byte -- scheme, host, and port, no
     /// trailing slash.
     ///
     /// Note what this gate is and is not. `Origin` is set by the browser and

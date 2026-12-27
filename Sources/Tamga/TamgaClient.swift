@@ -64,8 +64,8 @@ public struct TamgaClient: Sendable {
     public static let defaultAPIVersion = Transport.defaultAPIVersion
 
     /// The `Origin` sent alongside a session-cookie credential when the caller
-    /// names none: the server's own `TAMGA_PORTAL_ORIGIN` default,
-    /// `https://app.tamga.sh` (`config.rs:256-258`).
+    /// names none: the server's own `TAMGA_CONSOLE_ORIGIN` default,
+    /// `https://console.tamga.sh` (`config.rs`, `default_console_origin`).
     ///
     /// A self-hosted server that sets a different portal origin needs the
     /// matching value passed as `origin:`; the server compares the header for
@@ -101,7 +101,7 @@ public struct TamgaClient: Sendable {
     ///     `AuthTransport.sessionCookie`, defaulting to
     ///     `defaultPortalOrigin`. Cookie auth does not work without it: the
     ///     server downgrades a cookie-bearing request whose `Origin` does not
-    ///     equal its configured portal origin to *unauthenticated*
+    ///     equal its configured console origin to *unauthenticated*
     ///     (`shared/auth/context.rs:277-289`), which then surfaces as a `401`
     ///     saying no credential was supplied rather than that the cookie was
     ///     refused. Ignored by the other six transports on purpose -- an

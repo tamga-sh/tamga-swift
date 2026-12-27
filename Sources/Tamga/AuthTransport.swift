@@ -44,7 +44,7 @@ public enum AuthTransport: Sendable, Equatable {
     ///
     /// **The `Origin` is not optional, and this transport authenticated
     /// nothing without it.** The server resolves a cookie credential only when
-    /// the request's `Origin` equals its configured `portal_origin`; when it
+    /// the request's `Origin` equals its configured `console_origin`; when it
     /// does not, `resolve_request_bearer` returns `Ok(None)`
     /// (`shared/auth/context.rs:277-289`) -- the request is **silently
     /// downgraded to unauthenticated** rather than rejected, and then 401s on
