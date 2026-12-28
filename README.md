@@ -160,22 +160,47 @@ vendor credential. The dead-heartbeat cull does not remove a confirmed machine e
   instance. Validate the licence, or let one stateful service hold the activation and have the
   stateless replicas take a short lease from it.
 
-## Release artifacts
+## Releases and artifacts
 
-An artifact is the payload of a release — the file an updater actually downloads. Listing and
-reading artifact metadata were always permitted to a license key; **downloading** was not, until
-`tamga-api@e6d317b` granted `artifact.download` to the license-token role and routed a handler for
-it. All three are wrapped here now.
+`listReleases(options:)` (offset pages, filtered by product, channel and status) and
+`getRelease(_:)` read releases; `checkForUpgrade` asks whether a newer one is on offer. With no
+`constraint` the server offers **patch releases only** (`~x.y.z` of `version`); a constraint such
+as `">=1.0.0"` widens that. `version` is plain semver (a `v` prefix is `422 INVALID_VERSION`), and
+`204` (`.noneAvailable`) means nothing newer is on offer.
+
+An artifact is the payload of a release, the file an updater downloads. A release holds artifacts
+for several platforms, so choose by platform, arch and status:
 
 ```swift
+let result = try await client.checkForUpgrade(UpgradeCheckOptions(
+    productId: productId, platform: "darwin", filetype: "dmg",
+    version: "1.2.0", constraint: ">=1.0.0"))
+guard case .upgrade(let release) = result else { return }
+
+// Follow page.nextCursor if a release can have more than 100 artifacts.
 let page = try await client.listReleaseArtifacts(releaseId: release.id)
-guard let artifact = page.items.first(where: { $0.platform == "darwin" && $0.arch == "arm64" })
-else { return }
+guard let artifact = page.items.first(where: {
+    $0.status == "UPLOADED" && $0.platform == "darwin" && $0.arch == "arm64"
+}) else { return }
 
-let download = try await client.downloadArtifact(artifact.id, ttl: 900)
+try await client.downloadArtifact(artifact.id, to: URL(fileURLWithPath: "/tmp/update.dmg"))
+// The file exists only if its bytes matched the published checksum and size.
+```
 
-// A plain session. NOT the SDK's client, and no Authorization header.
-let (fileURL, _) = try await URLSession.shared.download(from: download.url)
+For a container image, `filetype: "oci"` offers releases that bind one; pull it from the registry
+by tag or digest:
+
+```swift
+let image = try await client.checkForUpgrade(UpgradeCheckOptions(
+    productId: productId, platform: "linux/amd64", filetype: "oci",
+    version: "1.2.0", constraint: ">=1.0.0", packageKey: "api"))
+```
+
+To fetch the bytes yourself, `downloadArtifact(_:ttl:)` returns the presigned URL:
+
+```swift
+let download = try await client.downloadArtifact(artifact.id)
+// download.url: fetch it with no credentials and no redirect following.
 ```
 
 **The URL is fetched by you, without credentials, and that is the whole design.** The route's
@@ -188,14 +213,7 @@ API transport. If you fetch the URL yourself, `Artifact.checksum` is yours to ve
 
 ### Verified downloads
 
-Prefer letting the SDK fetch and check the file:
-
-```swift
-let destination = URL(fileURLWithPath: "/tmp/update.dmg")
-try await client.downloadArtifact(artifact.id, to: destination)
-// The file exists only if its bytes matched the published checksum and size.
-```
-
+Prefer letting the SDK fetch and check the file, with `downloadArtifact(_:to:)` as above.
 `downloadArtifact(_:into:)` streams into a closure instead. It has already received data when a
 mismatch is found, so trust nothing it wrote until the call returns. A mismatch is
 `TamgaArtifactError.integrityMismatch`, and partial files are removed. An artifact with no SHA-256,
@@ -211,13 +229,14 @@ compromised API.
 
 `ttl` is the URL's lifetime in seconds, between `TamgaClient.minimumDownloadTTLSeconds` (60) and
 `TamgaClient.maximumDownloadTTLSeconds` (604800, one week). Omit it for the server's 300-second
-default. Out-of-range values are refused before the request is sent.
+default. **For a licence-key or anonymous caller a download URL is valid for at most 300 seconds**
+whatever `ttl` says, so fetch it straight away; vendor and product tokens may ask for up to a week.
+Out-of-range values are refused before the request is sent.
 
 **A `403` here is usually not a permissions problem.** The download enforces the owning release's
 read gate as well as the permission, so a product's `CLOSED` distribution strategy, a suspended
 license, an expired license under a policy whose `expirationStrategy` withholds newer builds, and a
 missing release entitlement each answer `403` to a caller that *does* hold `artifact.download`.
-Listing does not apply that gate, so a listable artifact is not necessarily a downloadable one.
 
 `Artifact.redirectURL` is `nil` on list and show — the server omits the key there. Use
 `downloadArtifact`, which returns the URL parsed and non-optional.
