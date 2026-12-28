@@ -3,6 +3,10 @@ import Testing
 
 @testable import Tamga
 
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
 @Suite("Release reads")
 struct ReleaseReadTests {
     private static let release = """
@@ -31,11 +35,12 @@ struct ReleaseReadTests {
 
         let request = await performer.request(at: 0)
         #expect(request?.url?.path == "/v1/accounts/acct-123/releases")
-        #expect(Self.query(request) == [
+        let expected: [String: String] = [
             "page[number]": "2", "page[size]": "10", "filter[product]": "p1,p2",
             "filter[channel]": "stable", "filter[status]": "PUBLISHED", "filter[q]": "2.0",
             "sort": "version", "order": "desc"
-        ])
+        ]
+        #expect(Self.query(request) == expected)
         #expect(page.items.map(\.version) == ["2.0.0"])
         #expect(page.pageInfo == PageInfo(number: 2, size: 10, total: 11, totalPages: 2))
     }
