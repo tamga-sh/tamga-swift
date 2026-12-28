@@ -42,6 +42,8 @@ import Foundation
 public struct Artifact: Equatable, Sendable {
     /// The artifact's unique id.
     public let id: String
+    /// The owning release's id. Wire name `releaseId`.
+    public let releaseId: String?
     /// The file's name, e.g. `"Acme-2.0.0.dmg"`.
     public let filename: String?
     /// The file's type, e.g. `"dmg"`. Matches `UpgradeCheckOptions.filetype`.
@@ -91,6 +93,7 @@ public struct Artifact: Equatable, Sendable {
         let attrs = resource.attributes
         return Artifact(
             id: resource.id,
+            releaseId: attrs?.releaseId,
             filename: attrs?.filename,
             filetype: attrs?.filetype,
             filesize: attrs?.filesize,
@@ -112,6 +115,7 @@ public struct Artifact: Equatable, Sendable {
 /// See `Artifact` for why this declares no `CodingKeys` and why
 /// `redirectUrl` is spelled with a lowercase `url` here and `URL` there.
 struct ArtifactAttributes: Decodable {
+    let releaseId: String?
     let filename: String?
     let filetype: String?
     let filesize: Int64?

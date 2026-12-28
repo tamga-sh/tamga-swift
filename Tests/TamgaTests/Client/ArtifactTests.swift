@@ -23,7 +23,7 @@ struct ArtifactTests {
         let redirect = redirectURL.map { #""redirectUrl":"\#($0)","# } ?? ""
         return """
         {"data":{"id":"\(id)","type":"artifacts","attributes":{\
-        "filename":"Acme-2.0.0.dmg","filetype":"dmg","filesize":3221225472,\
+        "releaseId":"rel-1","filename":"Acme-2.0.0.dmg","filetype":"dmg","filesize":3221225472,\
         "checksum":"sha256:abc","platform":"darwin","arch":"arm64",\
         "signature":"sig-xyz","status":"UPLOADED",\(redirect)\
         "metadata":{"channel":"stable"},\
@@ -60,6 +60,7 @@ struct ArtifactTests {
         let artifact = try await TamgaClient.mocked(performer).getArtifact("art-1")
 
         #expect(artifact.id == "art-1")
+        #expect(artifact.releaseId == "rel-1")
         #expect(artifact.filename == "Acme-2.0.0.dmg")
         #expect(artifact.filetype == "dmg")
         #expect(artifact.filesize == 3_221_225_472)  // > Int32, so BIGINT matters

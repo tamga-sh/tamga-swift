@@ -29,11 +29,9 @@ extension TamgaClient {
     ///
     /// Requires `artifact.read`, which a licence token now holds.
     ///
-    /// **This route does not apply the owning release's read gate**, unlike
-    /// `downloadArtifact(_:ttl:)`. `list_artifacts` calls `require_read` and
-    /// nothing else, so a CLOSED release's artifact *metadata* is listable by
-    /// any caller holding `artifact.read` even though its bytes are not
-    /// reachable. Do not infer downloadability from a successful listing.
+    /// The route applies the owning release's read gate. A licence also does not see artifacts
+    /// whose upload is not finished; vendor credentials do, so check `status` before choosing
+    /// one.
     public func listReleaseArtifacts(
         releaseId: String,
         options: ListOptions = ListOptions()
@@ -111,8 +109,8 @@ extension TamgaClient {
     ///
     /// ```swift
     /// let download = try await client.downloadArtifact(artifactId)
-    /// // A plain session. NOT the SDK's client, and no Authorization header.
-    /// let (localURL, _) = try await URLSession.shared.download(from: download.url)
+    /// // Fetch download.url with no credentials and no redirect following, or let
+    /// // downloadArtifact(_:to:) fetch and verify it.
     /// ```
     ///
     /// ## A `403` here is not necessarily an auth misconfiguration
@@ -136,7 +134,9 @@ extension TamgaClient {
     /// - Parameters:
     ///   - artifactId: The artifact's id.
     ///   - ttl: How long the URL should stay valid, in seconds. `nil` accepts
-    ///     the server's default of 300s. The server validates rather than
+    ///     the server's default of 300s. A licence-key or anonymous caller's URL lives at most
+    ///     300s whatever it asks; vendor and product tokens may ask for up to a week. The server
+    ///     validates rather than
     ///     clamps, so an out-of-range value is `422 PRESIGN_TTL_INVALID`
     ///     (`artifacts/service.rs:30-38`); this checks the same range first so
     ///     the round trip is not wasted.
@@ -145,7 +145,8 @@ extension TamgaClient {
     ///   `TamgaError.malformedResponse` when the response carries no usable
     ///   `redirectUrl`; `TamgaError.api` otherwise, notably
     ///   `422 STORAGE_UNAVAILABLE` when the deployment has no object storage
-    ///   configured at all, and `422 PRESIGN_TTL_INVALID` for a `ttl` this
+    ///   configured at all, `409 ARTIFACT_NOT_READY` when a vendor credential asks for an
+    ///   artifact with no finished upload, and `422 PRESIGN_TTL_INVALID` for a `ttl` this
     ///   client did not catch first. Note that code:
     ///   `TamgaAPIErrorCode.presignTTLInvalid` is **not** the `TTL_INVALID`
     ///   the two checkout routes use, so a handler written against the latter

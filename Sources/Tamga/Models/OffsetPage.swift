@@ -2,7 +2,7 @@ import Foundation
 
 /// The `meta.page` block an offset-paginated collection carries.
 ///
-/// **Only the machine collection sends this.** Everything else this SDK lists
+/// **Only the machine and release collections send this.** Everything else this SDK lists
 /// -- entitlements, a machine's components, a machine's processes -- returns a
 /// bare `data` array with no `meta` and no `links`, which is why `Page` has to
 /// synthesize its cursor. Do not generalize either shape to the other: the SDK

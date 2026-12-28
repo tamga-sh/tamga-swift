@@ -23,10 +23,9 @@ public enum MachineSortField {
 
 /// Request options for `listMachines`.
 ///
-/// **This route is offset-paginated, and it is the only one in this SDK that
-/// is.** Components, processes and entitlements are keyset (or, for
-/// entitlements, not paginable at all). Ask for a page by number and read
-/// `OffsetPage.pageInfo` to find out whether another exists.
+/// **This route is offset-paginated**, like `listReleases`. Components, processes and
+/// entitlements are keyset (or, for entitlements, not paginable at all). Ask for a page by
+/// number and read `OffsetPage.pageInfo` to find out whether another exists.
 public struct ListMachinesOptions: Equatable, Sendable {
     /// The 1-based page to fetch. Values below 1 are not sent, leaving the
     /// server's own default of page 1.

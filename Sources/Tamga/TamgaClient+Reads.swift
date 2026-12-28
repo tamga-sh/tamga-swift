@@ -86,11 +86,8 @@ extension TamgaClient {
 
     /// Lists the account's machines, one **offset-paginated** page at a time.
     ///
-    /// **This is the only offset-paginated route in this SDK.** It is the only
-    /// one that reports `meta.page`, so it is the only one whose page count is
-    /// known rather than inferred. Everything else -- components, a machine's
-    /// processes, entitlements -- is keyset with a synthesized cursor, or not
-    /// paginable at all. Advance this one with `pageInfo.nextPageNumber`.
+    /// Offset-paginated, like `listReleases`: it reports `meta.page`, so its page count is
+    /// known rather than inferred. Advance this one with `pageInfo.nextPageNumber`.
     ///
     /// Filters are comma-joined into a single value per key rather than sent as
     /// repeated keys; see `ListMachinesOptions.queryItems` for why. There is
