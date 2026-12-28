@@ -42,6 +42,20 @@ struct UpgradeCheckTests {
         #expect(query.contains("constraint=%5E1"))
     }
 
+    @Test("an image check sends the package key")
+    func packageKeyIsSent() async throws {
+        let performer = MockPerformer()
+        await performer.enqueue(status: 204, body: "")
+
+        _ = try await TamgaClient.mocked(performer).checkForUpgrade(UpgradeCheckOptions(
+            productId: "prod-9", platform: "linux/amd64", filetype: "oci", version: "1.2.0",
+            constraint: ">=1.0.0", packageKey: "api"))
+
+        let query = await performer.request(at: 0)?.url?.query ?? ""
+        #expect(query.contains("package=api"))
+        #expect(query.contains("filetype=oci"))
+    }
+
     @Test("a 204 is nil rather than a decode failure")
     func noContentIsNil() async throws {
         let performer = MockPerformer()

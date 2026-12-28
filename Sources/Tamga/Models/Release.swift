@@ -70,10 +70,7 @@ struct ReleaseAttributes: Decodable {
 
 /// The query an auto-update check sends.
 ///
-/// Four fields are required by the server; a missing one is rejected before the
-/// handler runs, and that rejection is **not** a JSON:API error document but a
-/// plain-text `400`, so it surfaces as `TamgaError.api` with
-/// `code == TamgaError.APIError.unknownCode` and `httpStatus == 400`.
+/// Four fields are required by the server; a missing one is `400 INVALID_QUERY`.
 public struct UpgradeCheckOptions: Equatable, Sendable {
     /// The product's **UUID**, not its code. Required.
     ///
@@ -81,12 +78,15 @@ public struct UpgradeCheckOptions: Equatable, Sendable {
     /// here is a `400`, and an id for a product that does not exist is a `404`
     /// `NOT_FOUND` -- neither of which means "no update".
     public var productId: String
-    /// The platform to look for, e.g. `"darwin"`. Required.
+    /// The platform to look for, e.g. `"darwin"`. Required. With `filetype` `"oci"` it is
+    /// `os[/arch[/variant]]` (`"linux"`, `"linux/arm64"`): a part left out matches any, and a
+    /// single-manifest image matches every value.
     public var platform: String
-    /// The artifact filetype to look for, e.g. `"dmg"`. Required.
+    /// The artifact filetype to look for, e.g. `"dmg"`. Required. `"oci"` offers releases that
+    /// bind a container image instead of an uploaded artifact.
     public var filetype: String
     /// The version currently installed. Required, and must parse as semver --
-    /// otherwise the server answers `422 INVALID_VERSION`.
+    /// otherwise (a `v` prefix included) the server answers `422 INVALID_VERSION`.
     public var version: String
     /// Restricts the search to one channel.
     ///
@@ -101,6 +101,8 @@ public struct UpgradeCheckOptions: Equatable, Sendable {
     /// `"^1"` or similar to see minor bumps. A requirement the server cannot
     /// parse is `422 INVALID_CONSTRAINT`.
     public var constraint: String?
+    /// A package key. With `filetype` `"oci"` it narrows the offer to that package's image.
+    public var packageKey: String?
 
     /// Creates an upgrade query.
     public init(
@@ -109,7 +111,8 @@ public struct UpgradeCheckOptions: Equatable, Sendable {
         filetype: String,
         version: String,
         channel: String? = nil,
-        constraint: String? = nil
+        constraint: String? = nil,
+        packageKey: String? = nil
     ) {
         self.productId = productId
         self.platform = platform
@@ -117,6 +120,7 @@ public struct UpgradeCheckOptions: Equatable, Sendable {
         self.version = version
         self.channel = channel
         self.constraint = constraint
+        self.packageKey = packageKey
     }
 
     /// The four required parameters plus whichever optional ones are set. Flat
@@ -134,6 +138,9 @@ public struct UpgradeCheckOptions: Equatable, Sendable {
         }
         if let constraint {
             items.append(URLQueryItem(name: "constraint", value: constraint))
+        }
+        if let packageKey {
+            items.append(URLQueryItem(name: "package", value: packageKey))
         }
         return items
     }

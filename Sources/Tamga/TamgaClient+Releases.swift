@@ -48,6 +48,10 @@ extension TamgaClient {
     ///   narrower than it looks. Read `UpgradeCheckResult.noneAvailable` before
     ///   branching on it.
     ///
+    /// With no `constraint` the server offers patch releases only (`~x.y.z` of `version`);
+    /// a constraint such as `">=1.0.0"` widens that. A `v` prefix on `version` is
+    /// `422 INVALID_VERSION`. `204` means nothing newer is on offer.
+    ///
     /// ## Not every "no" arrives as `.noneAvailable`
     ///
     /// - `403 FORBIDDEN` -- the licence is **suspended**. A third outcome, not
@@ -57,10 +61,8 @@ extension TamgaClient {
     ///   `options.productId` was given a product *code* instead of its UUID.
     /// - `422 INVALID_VERSION` / `INVALID_CONSTRAINT` -- `version` or
     ///   `constraint` did not parse as semver.
-    /// - `400` with `code == TamgaError.APIError.unknownCode` -- a required
-    ///   query parameter was missing or unparseable. This route rejects before
-    ///   the JSON:API error layer runs, so the body is plain text and the code
-    ///   degrades to the synthetic `UNKNOWN` rather than naming the field.
+    /// - `400 INVALID_QUERY` -- a required query parameter was missing or unparseable. A
+    ///   server older than that code answers in plain text, which reads as `UNKNOWN`.
     /// - `401` / `403` from the product's distribution strategy -- an `Open`
     ///   product needs no credential, a `Licensed` one needs a credential
     ///   holding `release.read`, and a `Closed` one admits only admin,
@@ -81,5 +83,25 @@ extension TamgaClient {
         guard let data else { return .noneAvailable }
         return .upgrade(Release.fromResource(
             try Self.decode(DataEnvelope<ReleaseAttributes>.self, from: data).data))
+    }
+
+    /// Lists releases, one offset-paginated page at a time.
+    ///
+    /// A licence sees only the published releases it may reach, and `pageInfo.total` counts
+    /// only those.
+    public func listReleases(
+        options: ListReleasesOptions = ListReleasesOptions()
+    ) async throws -> OffsetPage<Release> {
+        let data = try await transport.getJSON(["releases"], query: options.queryItems)
+        let envelope = try Self.decode(ListPageEnvelope<ReleaseAttributes>.self, from: data)
+        return OffsetPage(pageInfo: envelope.meta?.pageInfo,
+                          items: envelope.data.map(Release.fromResource))
+    }
+
+    /// Fetches one release by id.
+    public func getRelease(_ releaseId: String) async throws -> Release {
+        let data = try await transport.getJSON(["releases", releaseId])
+        return Release.fromResource(
+            try Self.decode(DataEnvelope<ReleaseAttributes>.self, from: data).data)
     }
 }

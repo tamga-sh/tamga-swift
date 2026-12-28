@@ -39,7 +39,7 @@ struct CheckoutFileAttributes: Decodable {
 }
 
 /// `{"data": [<resource>, ...], "meta": {"page": {...}}}` -- the offset-paginated
-/// list shape, which only the machine collection uses.
+/// list shape, which the machine and release collections use.
 struct ListPageEnvelope<Attributes: Decodable>: Decodable {
     let data: [JSONAPIResource<Attributes>]
     let meta: PageMetaBlock?
