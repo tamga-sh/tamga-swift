@@ -7,8 +7,8 @@ import Foundation
 /// field is human-readable text whose wording may change between server
 /// versions -- never match on it.
 ///
-/// All 23 wire values are modeled for schema completeness, but **only 18 are
-/// reachable** against the patched server; `isReachable` reports which. Do not
+/// All 24 wire values are modeled (`CLONE_DETECTED` as the `cloneDetected` constant), but **only 19 are
+/// reachable**; `isReachable` reports which. Do not
 /// build product behaviour on an unreachable one. An unrecognized value decodes
 /// to `.unknown` rather than failing, so a server-side addition can never break
 /// a released SDK.
@@ -76,6 +76,12 @@ public enum ValidationCode: Equatable, Sendable {
     /// A code this SDK release does not recognize, carrying the raw wire value.
     case unknown(String)
 
+    /// `CLONE_DETECTED`: answered by a fingerprint-scoped validation of a cloned machine, under a
+    /// policy with `clone_response: RESTRICT`, once the grace period has passed.
+    /// A constant rather than a case, so that adding it breaks no exhaustive `switch`; compare
+    /// with `==`.
+    public static let cloneDetected = ValidationCode.unknown("CLONE_DETECTED")
+
     /// Every case with a fixed wire value, in the server's own order.
     static let knownValues: [(ValidationCode, String)] = [
         (.valid, "VALID"),
@@ -133,7 +139,7 @@ public enum ValidationCode: Equatable, Sendable {
              .tooManyUsers, .heartbeatDead, .heartbeatNotStarted:
             return true
         default:
-            return false
+            return self == Self.cloneDetected
         }
     }
 

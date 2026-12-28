@@ -51,8 +51,8 @@ public struct Artifact: Equatable, Sendable {
     /// `Int64` rather than `Int`: the column is `BIGINT` and a 32-bit `Int`
     /// platform would overflow on a 3 GiB installer.
     public let filesize: Int64?
-    /// The publisher's checksum. **This SDK does not verify it** -- it never
-    /// holds the bytes. Whatever downloads the artifact should.
+    /// The publisher's checksum. `TamgaClient.downloadArtifact(_:ttl:fetcher:to:)`
+    /// verifies it; if you fetch the URL yourself, verify it yourself.
     public let checksum: String?
     /// Target platform, e.g. `"darwin"`. Matches `UpgradeCheckOptions.platform`.
     public let platform: String?

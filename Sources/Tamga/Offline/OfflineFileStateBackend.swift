@@ -54,6 +54,8 @@ public struct OfflineFileStateBackend: OfflineStateBackend {
     /// The directory holding the record, as an absolute path (a relative one is resolved against
     /// the current directory when the backend is created, so a later `chdir` cannot move it).
     public let directory: String
+    private let recordName: String
+    private let lockName: String
 
     let syncDirectory: @Sendable (String) throws -> Void
     /// Opens the record for reading, returning the descriptor or -1 with `errno` set.
@@ -65,25 +67,35 @@ public struct OfflineFileStateBackend: OfflineStateBackend {
     /// Creates a backend that stores its record in `directory`. Nothing is touched on disk
     /// until the first `store`.
     public init(directory: String) throws {
+        try self.init(directory: directory, recordName: Self.fileName, lockName: Self.lockFileName)
+    }
+
+    /// A second record, with its own lock, in a directory that may already hold the default one.
+    init(directory: String, recordName: String, lockName: String) throws {
         guard !directory.isEmpty else {
             throw TamgaOfflineError.invalidConfiguration("the state directory is empty")
         }
-        self.init(directory: directory, syncDirectory: Self.syncDirectoryBestEffort)
+        self.init(directory: directory, syncDirectory: Self.syncDirectoryBestEffort,
+                  recordName: recordName, lockName: lockName)
     }
 
     /// Test seam: lets a test make the directory sync or the open of the record fail.
     init(
         directory: String, syncDirectory: @escaping @Sendable (String) throws -> Void,
-        openRecord: @escaping @Sendable (String) -> Int32 = OfflineFileStateBackend.openNoFollow
+        openRecord: @escaping @Sendable (String) -> Int32 = OfflineFileStateBackend.openNoFollow,
+        recordName: String = OfflineFileStateBackend.fileName,
+        lockName: String = OfflineFileStateBackend.lockFileName
     ) {
+        self.recordName = recordName
+        self.lockName = lockName
         self.directory = Self.absolute(directory)
         self.syncDirectory = syncDirectory
         self.openRecord = openRecord
     }
 
-    var path: String { directory + "/" + Self.fileName }
+    var path: String { directory + "/" + recordName }
 
-    var lockPath: String { directory + "/" + Self.lockFileName }
+    var lockPath: String { directory + "/" + lockName }
 
     private static func absolute(_ directory: String) -> String {
         guard !directory.hasPrefix("/") else { return directory }

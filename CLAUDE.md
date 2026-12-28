@@ -360,15 +360,23 @@ specification covers the full set, including analytics/EE items that don't touch
 - **Don't set the SDK's default timeout to the server's.** The server's `TimeoutLayer` is 30s; an
   equal client deadline races it and usually wins, throwing away the server's `504` and the
   `x-request-id` that is the only correlation handle for a slow-request report.
-- **`Tamga-Environment` request header does nothing server-side.** It's a planned EE feature with
-  no request-parsing code path yet. Don't expose a client-facing "environment" request option that
-  implies it's honored today.
-- **Fresh policies default to non-existent enum variants.** `overage_strategy` defaults to the
-  literal string `"DENY_ACCESS"` and `heartbeat_resurrection_strategy` to `"NO_RESURRECTION"` —
-  neither is a real variant of `OverageStrategy`/`HeartbeatResurrectionStrategy`. The server
-  silently treats both as the "no restriction" variant (`NO_OVERAGE`/`NO_REVIVE`). Decoders here
-  must not crash on these strings, and must not invent fake enum cases that imply restrictive
-  behavior the server doesn't actually have.
+- **`Tamga-Environment` is implemented** (EE on the server). Set it with the `environment:` argument
+  of `TamgaClient`; it is never sent to the presigned download host.
+- **The session-cookie `Origin` must equal the server's `TAMGA_CONSOLE_ORIGIN`** (default
+  `https://console.tamga.sh`); `defaultPortalOrigin` keeps its public name.
+- **Verified download and installation identity (tamga-api plan 22).** `ArtifactFetching.swift`,
+  `ArtifactVerification.swift`, `TamgaClient+VerifiedDownload.swift` check size and checksum while
+  streaming and refuse redirects. `InstallationIdentity.swift`, `HeartbeatSequence.swift`,
+  `TamgaClient+HeartbeatSequence.swift` carry the `tamga-install-v1` identity and the heartbeat
+  sequence. The server detects clones by sequence conflicts, not by the boot value; processes that
+  share one identity must share its storage under a lock of their own (the SDK does not hold a
+  cross-process lock across load, ping and save). `CLONE_DETECTED` is `ValidationCode.cloneDetected`.
+- **Legacy policy strings may still arrive from an older server.** Before the server's plan 22
+  (migration 081) a fresh policy's `overage_strategy` was the literal `"DENY_ACCESS"` and
+  `heartbeat_resurrection_strategy` could be `"NO_RESURRECTION"`, neither a real variant; the
+  server treated both as "no restriction" (`NO_OVERAGE`/`NO_REVIVE`). A current server stores and
+  defaults to the real values and answers `422` for the legacy overage spellings. Decoders here
+  must still not crash on the old strings, and must not invent enum cases for them.
 - **The machine heartbeat window is policy-driven; only the process window is hardcoded.** The
   machine window is `policy.heartbeat_duration`, with 600s as the fallback for a null column —
   `Policy::effective_heartbeat_duration_secs` and the cull job's `COALESCE(p.heartbeat_duration,

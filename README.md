@@ -94,6 +94,72 @@ failure is a case of [`TamgaCheckoutError`](Sources/Tamga/Errors.swift); nothing
 returns an unverified `License`. For a licence file **and** its machine file, prefer
 `TamgaOffline.verifyLicenseAndMachine` (see the checklist below).
 
+## Environments (EE)
+
+Pass `environment:` (an environment id or code) to `TamgaClient` and every request carries the
+`Tamga-Environment` header; the anonymous health probe is the one exception. An environment-scoped
+read or write needs it, because without it a write lands outside every environment. Environments are
+an Enterprise feature: a Community server answers `402 EE_REQUIRED`, an unknown value
+`400 ENVIRONMENT_INVALID`, and a credential that may not reach it `403 ENVIRONMENT_FORBIDDEN`.
+The code the server resolved is in `APIError.responseMetadata.tamgaEnvironment`.
+
+## Licensing in containers
+
+A container, a Kubernetes pod, an auto-scaled instance or a cloned VM template has no hardware id
+that means anything. Give the installation its own identity instead: a random id, generated once,
+kept in storage you choose, and hashed into the fingerprint.
+
+```swift
+// A volume that outlives the container. Any OfflineStateBackend works (a keychain, a database).
+let store = try InstallationIdentity.fileBackend(directory: "/var/lib/myapp")
+let identity = try InstallationIdentity(state: store)
+
+let options = CreateMachineOptions(installationIdentity: identity, licenseId: licenseId)
+let activation = try await client.activateMachine(options)
+
+let scheduler = HeartbeatScheduler(
+    client: client, machineId: activation.machine.id, identity: identity,
+    onTick: { _, error in if let error { log(error) } },
+    onSequence: { sequence in if !sequence.isOK { log(sequence.status) } })
+await scheduler.start()
+```
+
+The identity is only as durable as the store. Without a persistent volume every restart is a new
+machine and takes a new seat until the old one is deleted or culled.
+
+### Heartbeat sequence
+
+Each heartbeat made with an identity presents the value the server issued for the previous one,
+stored before the call returns. A copy of the store, or a restored snapshot, ends up presenting a
+value another process has already used up. The client only reports the server's answer
+(`onSequence`, `HeartbeatPing.sequence`). A scheduler built without `identity` sends exactly the
+heartbeat it always sent.
+
+### What counts as a clone
+
+A restart is not a signal, and neither is the per-process boot nonce changing back and forth on its
+own. The server detects a sequence **conflict**: a `.duplicate` or `.regressed` value presented by
+a process other than the one that advanced the sequence. The first conflict makes
+`Machine.cloneStatus` `.suspected`, which clears by itself after the policy's grace period;
+sustained conflicts make it `.confirmed`. What happens then is the policy's choice:
+`ValidationCode.cloneDetected` is answered only by a validation scoped to the machine's
+fingerprint, under a policy with `clone_response: RESTRICT`. A license key cannot delete a
+confirmed machine: the server answers `409 CLONE_STATUS_LOCKED`, so releasing that seat takes a
+vendor credential. The dead-heartbeat cull does not remove a confirmed machine either.
+
+### Replicas and stateless workloads
+
+- **Replicas** should each have their own identity and storage (and so their own seat). Copies of
+  one record are exactly what gets detected.
+- **Sharing one identity** between processes works only through storage they really share, with a
+  cross-process lock that works there, held over the whole load, ping and save. The SDK does not
+  do that for you: it locks the store around the load and around the save, not across the
+  request. Take a lock of your own (not the backend's lock file) around each
+  `pingHeartbeat(machineId:identity:)` call, and do not use the scheduler for a shared identity.
+- **Stateless workloads** have nowhere to keep an identity: do not activate a machine per
+  instance. Validate the licence, or let one stateful service hold the activation and have the
+  stateless replicas take a short lease from it.
+
 ## Release artifacts
 
 An artifact is the payload of a release — the file an updater actually downloads. Listing and
@@ -116,9 +182,32 @@ let (fileURL, _) = try await URLSession.shared.download(from: download.url)
 default answer is a `303 See Other` pointing at object storage. This SDK refuses redirects outright,
 so `downloadArtifact` asks for `?redirect=false` and gets the presigned URL back in the body
 instead — no 3xx is generated at all, which holds regardless of which HTTP client you inject.
-The URL authenticates itself through its query string and needs no header of yours. Nothing is
-streamed through the SDK — a real installer routinely exceeds the client's 32 MiB response cap, and
-`Artifact.checksum` is yours to verify against the bytes you receive.
+The URL authenticates itself through its query string and needs no header of yours. A real
+installer routinely exceeds the client's 32 MiB response cap, so these bytes never pass through the
+API transport. If you fetch the URL yourself, `Artifact.checksum` is yours to verify.
+
+### Verified downloads
+
+Prefer letting the SDK fetch and check the file:
+
+```swift
+let destination = URL(fileURLWithPath: "/tmp/update.dmg")
+try await client.downloadArtifact(artifact.id, to: destination)
+// The file exists only if its bytes matched the published checksum and size.
+```
+
+`downloadArtifact(_:into:)` streams into a closure instead. It has already received data when a
+mismatch is found, so trust nothing it wrote until the call returns. A mismatch is
+`TamgaArtifactError.integrityMismatch`, and partial files are removed. An artifact with no SHA-256,
+SHA-384 or SHA-512 checksum is refused with `.notVerifiable` before anything is downloaded; the size
+is checked only when one is published. The default `URLSessionArtifactFetcher` sends no credential,
+follows no redirect and gives up after 45 seconds without data, not after a total duration. It
+cannot verify an object stored with `Content-Encoding: gzip`, which `URLSession` decompresses.
+`maxBytes:` caps the size (no cap by default, so an artifact that publishes no size is unbounded).
+Pass
+your own `ArtifactFetching` for a proxy or a pinned session. The checksum comes from the same API
+reply as the URL, so it protects against corruption and a tampered object store, not against a
+compromised API.
 
 `ttl` is the URL's lifetime in seconds, between `TamgaClient.minimumDownloadTTLSeconds` (60) and
 `TamgaClient.maximumDownloadTTLSeconds` (604800, one week). Omit it for the server's 300-second
@@ -150,8 +239,8 @@ Two ways to get a fingerprint, and the SDK never mixes them:
 - **Hardware** (`HardwareFingerprintDetector`): the SDK reads one hardware source, hashes it with
   your account UUID, and tells you which source it used and how strong it is.
 - **Custom** (`TamgaFingerprint.compute`, above): you choose the components. Use this for
-  containers, Kubernetes (use a deployment id), auto-scaling groups, CI runners and per-user
-  licensing, where the machine is not the unit you license.
+  CI runners and per-user licensing, where the machine is not the unit you license. For containers,
+  Kubernetes and auto-scaling groups see [Licensing in containers](#licensing-in-containers).
 
 ```swift
 // Off the main actor: detect() reads files or calls IOKit and blocks until they return.
@@ -930,15 +1019,17 @@ deliberate boundaries, not oversights.
 
 - **Machine fingerprints in containers and fleets.** Hardware detection is opt-in and has no answer
   for a container, a Kubernetes pod or an auto-scaled instance (a cloned VM template shares its
-  hardware ids, a container has none): use a deployment id with `TamgaFingerprint.compute` there.
-  See [Machine fingerprints](#machine-fingerprints) and
+  hardware ids, a container has none): use `InstallationIdentity` or a deployment id there.
+  See [Licensing in containers](#licensing-in-containers),
+  [Machine fingerprints](#machine-fingerprints) and
   [Fingerprint canonicalisation](#fingerprint-canonicalisation).
 - **Embedding the account public key.** Rotation and key-id handling are no longer yours: pass a
   `[TamgaSigningKey]` compiled into your build to the offline verifiers and they select the key the
   file names. See [Key rotation](#key-rotation) and the [trust anchor](#secure-integration-checklist) rule.
-- **Persistence.** Nothing is written to disk. Storing `.lic`/`.machine` files, deciding when to
-  refresh them, and securing the license key in the keychain are yours. The only cache is the
-  60-second in-memory entitlement cache, which does not survive a restart.
+- **Persistence.** The online client writes nothing to disk on its own. The offline activator and
+  `InstallationIdentity` write only to the store you give them. Storing `.lic`/`.machine` files,
+  deciding when to refresh them, and securing the license key in the keychain are yours. The only
+  cache is the 60-second in-memory entitlement cache, which does not survive a restart.
 - **Grace periods and offline policy**, and **enforcement**: a `ValidationCode` says what happened,
   not what your app should do about it.
 - **Deciding what to do with a machine whose activation could not be validated.** If
@@ -956,14 +1047,14 @@ deliberate boundaries, not oversights.
   fails `401 LICENSE_NOT_ALLOWED`. That is a policy configuration precondition — retrying it, or
   asking the user for a different key, accomplishes nothing.
 - **Session-cookie auth needs an `Origin`, and the failure mode hides that.** The server does not
-  reject a cookie whose `Origin` does not match its configured portal origin — it *ignores* the
+  reject a cookie whose `Origin` does not match its configured console origin — it *ignores* the
   cookie and treats the request as anonymous, so the `401` you get back says no credentials were
   provided. `TamgaClient` now sends the header for `AuthTransport.sessionCookie` and for no other
   transport, defaulting to `TamgaClient.defaultPortalOrigin`; pass `origin:` if your server sets a
   different one, and match it exactly. One consequence rides along: any request carrying an
   `Origin` makes `quickValidate` skip its `last_validated_at` write, so under cookie auth that
   write does not happen.
-- **5 of the 24 `ValidationCode` values are unreachable.** All 24 are modelled;
+- **5 of the 23 `ValidationCode` values are unreachable.** All 23 are modelled;
   `ValidationCode.isReachable` reports which. Do not build behaviour on an unreachable one.
   `heartbeatNotStarted`, `heartbeatDead` (fingerprint scope under `requireHeartbeat`) and
   `tooManyUsers` are reachable since the API patch.
@@ -1178,6 +1269,18 @@ This release follows it with no compatibility mode:
   fingerprint throws `.fingerprintMismatch`, on every entry point. Key status is an allowlist:
   a key is live only with `status == "active"` and no `retired` date, so a fetched key with a
   missing, unknown or differently cased status is not live (`isRetired` is `!isLive`).
+
+## Live server tests
+
+`swift test` runs against mocks. The `Live server` suite also activates a machine, sends two
+heartbeats and deactivates it on a real Tamga server, and runs only when all three variables are
+set. The licence's policy must allow licence-key authentication, a free machine seat is needed, and
+the server must support heartbeat sequences.
+
+```sh
+TAMGA_TEST_URL=https://api.example.com TAMGA_TEST_ACCOUNT=<account-uuid> \
+TAMGA_TEST_LICENSE_KEY=<key> swift test --filter LiveServerTests
+```
 
 ## Documentation
 

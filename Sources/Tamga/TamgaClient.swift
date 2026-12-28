@@ -64,8 +64,8 @@ public struct TamgaClient: Sendable {
     public static let defaultAPIVersion = Transport.defaultAPIVersion
 
     /// The `Origin` sent alongside a session-cookie credential when the caller
-    /// names none: the server's own `TAMGA_PORTAL_ORIGIN` default,
-    /// `https://app.tamga.sh` (`config.rs:256-258`).
+    /// names none: the server's own `TAMGA_CONSOLE_ORIGIN` default,
+    /// `https://console.tamga.sh` (`config.rs`, `default_console_origin`).
     ///
     /// A self-hosted server that sets a different portal origin needs the
     /// matching value passed as `origin:`; the server compares the header for
@@ -101,7 +101,7 @@ public struct TamgaClient: Sendable {
     ///     `AuthTransport.sessionCookie`, defaulting to
     ///     `defaultPortalOrigin`. Cookie auth does not work without it: the
     ///     server downgrades a cookie-bearing request whose `Origin` does not
-    ///     equal its configured portal origin to *unauthenticated*
+    ///     equal its configured console origin to *unauthenticated*
     ///     (`shared/auth/context.rs:277-289`), which then surfaces as a `401`
     ///     saying no credential was supplied rather than that the cookie was
     ///     refused. Ignored by the other six transports on purpose -- an
@@ -117,6 +117,9 @@ public struct TamgaClient: Sendable {
     ///     One account serves every product, so set it.
     ///   - responseSigning: Ask for, and verify, signed validation replies with a
     ///     key set compiled into your build. Set `require: true`.
+    ///   - environment: An environment id or code, sent as `Tamga-Environment`
+    ///     on every request except the anonymous health probe. An EE feature: a
+    ///     CE server answers `402 EE_REQUIRED`. `nil` or empty sends nothing.
     public init(
         accountId: String,
         auth: AuthTransport,
@@ -128,7 +131,8 @@ public struct TamgaClient: Sendable {
         timeout: TimeInterval = TamgaClient.defaultTimeout,
         maxResponseBytes: Int = TamgaClient.defaultMaxResponseBytes,
         productId: String? = nil,
-        responseSigning: ResponseSigning? = nil
+        responseSigning: ResponseSigning? = nil,
+        environment: String? = nil
     ) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
@@ -149,7 +153,7 @@ public struct TamgaClient: Sendable {
                   performer: URLSessionTransport(configuration: configuration,
                                                  maxResponseBytes: maxResponseBytes),
                   maxResponseBytes: maxResponseBytes, productId: productId,
-                  responseSigning: responseSigning)
+                  responseSigning: responseSigning, environment: environment)
     }
 
     /// Creates a client over a caller-supplied request performer.
@@ -170,7 +174,8 @@ public struct TamgaClient: Sendable {
         responseSigning: ResponseSigning? = nil,
         jitterMilliseconds: @escaping @Sendable () -> UInt64 = { UInt64.random(in: 0..<1000) },
         now: @escaping @Sendable () -> Date = { Date() },
-        nonceGenerator: (@Sendable () -> String)? = nil
+        nonceGenerator: (@Sendable () -> String)? = nil,
+        environment: String? = nil
     ) {
         self.productId = productId
         self.transport = Transport(
@@ -182,6 +187,7 @@ public struct TamgaClient: Sendable {
             userAgent: Self.userAgent,
             auth: auth,
             origin: origin,
+            environment: environment,
             maxRetries: max(0, maxRetries),
             maxResponseBytes: maxResponseBytes,
             responseSigning: responseSigning,

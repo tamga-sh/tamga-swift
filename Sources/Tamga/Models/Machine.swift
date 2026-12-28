@@ -94,6 +94,10 @@ public enum ServerFingerprintStrength: Equatable, Hashable, Sendable {
     /// value.
     case unknown(String)
 
+    /// Wire value `INSTALLATION` -- an `InstallationIdentity`. A constant rather than a case, so
+    /// that adding it breaks no exhaustive `switch`; compare with `==`.
+    public static let installation = ServerFingerprintStrength.unknown("INSTALLATION")
+
     /// Every case with a fixed wire value.
     static let knownValues: [(ServerFingerprintStrength, String)] = [
         (.hardware, "HARDWARE"),
@@ -215,6 +219,13 @@ public struct Machine: Equatable, Sendable {
     /// policy sets none. A flag only: the server never refuses an activation
     /// over it.
     public let fingerprintBelowMinimum: Bool
+    /// Whether the server suspects this machine runs in several places; `nil` from a server
+    /// without clone detection.
+    public let cloneStatus: CloneStatus?
+    /// When the suspicion was first raised.
+    public let cloneDetectedAt: Date?
+    /// How many heartbeats repeated an already used sequence value.
+    public let sequenceDuplicateCount: Int?
 
     /// The API-facing fields default so the offline decode path, which carries
     /// none of them, can keep constructing a `Machine` unchanged.
@@ -243,8 +254,14 @@ public struct Machine: Equatable, Sendable {
         fingerprintScheme: String? = nil,
         fingerprintSource: String? = nil,
         fingerprintStrength: ServerFingerprintStrength = .unreported,
-        fingerprintBelowMinimum: Bool = false
+        fingerprintBelowMinimum: Bool = false,
+        cloneStatus: CloneStatus? = nil,
+        cloneDetectedAt: Date? = nil,
+        sequenceDuplicateCount: Int? = nil
     ) {
+        self.cloneStatus = cloneStatus
+        self.cloneDetectedAt = cloneDetectedAt
+        self.sequenceDuplicateCount = sequenceDuplicateCount
         self.fingerprintScheme = fingerprintScheme
         self.fingerprintSource = fingerprintSource
         self.fingerprintStrength = fingerprintStrength
@@ -302,7 +319,10 @@ public struct Machine: Equatable, Sendable {
             fingerprintScheme: attrs?.fingerprintScheme,
             fingerprintSource: attrs?.fingerprintSource,
             fingerprintStrength: ServerFingerprintStrength(wireValue: attrs?.fingerprintStrength),
-            fingerprintBelowMinimum: attrs?.fingerprintBelowMinimum ?? false
+            fingerprintBelowMinimum: attrs?.fingerprintBelowMinimum ?? false,
+            cloneStatus: attrs?.cloneStatus.map(CloneStatus.init(rawValue:)),
+            cloneDetectedAt: attrs?.cloneDetectedAt,
+            sequenceDuplicateCount: attrs?.sequenceDuplicateCount
         )
     }
 }
@@ -341,6 +361,9 @@ struct MachineAttributes: Decodable {
     /// direct `Decodable` conformance would reject first.
     let fingerprintStrength: String?
     let fingerprintBelowMinimum: Bool?
+    let cloneStatus: String?
+    let cloneDetectedAt: Date?
+    let sequenceDuplicateCount: Int?
 
     // No explicit CodingKeys. This type used to declare snake_case ones, which
     // silently cancelled against the shared decoder's `.convertFromSnakeCase`
