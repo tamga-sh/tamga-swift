@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.10.0](https://github.com/tamga-sh/tamga-swift/compare/v1.9.0...v1.10.0) (2026-12-28)
+
+
+### Features
+
+* add release listing and reads and the package upgrade check for container images ([#66](https://github.com/tamga-sh/tamga-swift/issues/66)) ([53d46ef](https://github.com/tamga-sh/tamga-swift/commit/53d46ef86b5220e4ab5a7732363bc4b42b44e819))
+* add verified downloads, installation identity and heartbeat sequence ([#64](https://github.com/tamga-sh/tamga-swift/issues/64)) ([297cebf](https://github.com/tamga-sh/tamga-swift/commit/297cebff5dbe226e0e16747ec085a9aac84386da))
+
 ## [1.9.0](https://github.com/tamga-sh/tamga-swift/compare/v1.8.1...v1.9.0) (2026-12-15)
 
 
